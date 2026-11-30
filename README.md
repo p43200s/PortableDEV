@@ -1,57 +1,60 @@
 # PortableDEV — 可攜式開發環境啟動器
 
-**PortableDEV** 是專為 Windows 設計的輕量、免安裝、沙盒隔離式開發環境整合工具。無需系統管理員權限，也不會寫入系統環境變數或登錄檔；只需將資料夾放入隨身碟或雲端硬碟，就能在任意 Windows 電腦上隨插即用。
+**PortableDEV** 是專為 Windows 設計的輕量、免安裝、沙盒隔離式開發環境整合工具。無需系統管理員權限，也不會寫入系統環境變數或登錄檔；只需將資料夾放入隨身碟或雲端硬碟，就能在任意 Windows 電腦上隨插即用。系統採用按需裝配與狀態驅動的環境注入設計，啟動終端機或編輯器時不會進行任何非預期下載，唯有在「工具管理中心」已安裝且設為「啟用」的工具才會動態掛載至當前工作階段，確保啟動速度並維持環境變數乾淨無衝突。
 
 ## 🎯 開發動機與應用場景
 
-由於個人不希望偶爾使用的開發工具散落並污染 Windows 系統環境，因此將常用工具整合進單一沙盒啟動器中。目前主要應用於**輕量級工具開發**、**AI 輔助程式碼生成**以及 **Android ADB 系統調校**。
+由於個人不希望偶爾使用的開發工具散落並污染 Windows 系統環境，因此將常用工具整合進單一沙盒啟動器中。目前主要應用於**輕量級工具開發**、**多款終端機 AI Agent 協作**以及 **Android ADB 系統調校**。
 
 例如搭配近期流行的 [Clean Your TV](https://github.com/Gathin23/cleanyourtv)，即使不依賴 AI 工具，也能直接啟動本專案的 Android 除錯環境，透過 `adb` 指令手動為 Android TV 進行系統精簡與最佳化。
 
 ## 🧰 整合工具清單
 
-所有工具皆直接從官方 API 或 GitHub Releases 取得最新版本：
+所有工具皆直接從官方 API 或 GitHub Releases 取得最新版本，並可於 `[U] 工具管理中心` 自由安裝、更新、切換啟用／停用或移除：
 
-| 名稱 | 官方來源 | 說明與整合應用 |
-| :--- | :--- | :--- |
-| **Portable Git** | [Git for Windows](https://gitforwindows.org/) | 提供完整的 Git 版本控制與 Bash 指令列環境；整合後自動執行初始化並設定沙盒家目錄，避免 `.gitconfig` 殘留於宿主機。 |
-| **OpenJDK 17** | [Eclipse Adoptium](https://adoptium.net/) | 長期支援版（LTS）Java 開發套件；專供 **Android 除錯環境**掛載為 `JAVA_HOME`，確保 `sdkmanager` 與相關工具穩定相容。 |
-| **OpenJDK 25** | [Eclipse Adoptium](https://adoptium.net/) | 最新版 Java 開發套件；作為**開發環境（VS Code / CMD / PowerShell）**的預設 `JAVA_HOME`，供日常編譯與語言伺服器使用。 |
-| **uv** | [astral-sh/uv](https://github.com/astral-sh/uv) | Rust 編寫的高速 Python 版本與套件管理器；取代傳統肥大的發行版，自動將受管 Python 與虛擬環境快取隔離於 `data\.uv` 目錄中。 |
-| **Node.js LTS** | [Node.js](https://nodejs.org/) | 長期支援版 JavaScript 執行環境；將全域套件（`npm -g`）與快取路徑導向 `data\.npm-global`，支援各類前端工具與 CLI 套件運作。 |
-| **Android SDK** | [Android Developers](https://developer.android.com/) | Android 官方命令列工具組；安裝時自動簽署授權並預裝 `platform-tools`（內含 `adb` 與 `fastboot`），免裝龐大的 Android Studio 即可連接手機或 Android TV 除錯。 |
-| **VS Code** | [Visual Studio Code](https://code.visualstudio.com/) | 輕量級跨平台程式碼編輯器；自動啟用可攜模式（`VSCODE_PORTABLE`），預裝繁體中文語系與 Python 擴充套件，並於每次啟動時自動同步沙盒內的 JDK 與 Python 路徑。 |
-| **Antigravity CLI** | [Antigravity](https://antigravity.google/) | AI 輔助開發與自動化命令列工具；支援自動偵測系統架構，並將認證與設定檔隔離儲存於 `data\agy-home` 目錄內。 |
+| 分類 | 名稱 | 官方來源 | 說明與整合應用 |
+| :--- | :--- | :--- | :--- |
+| **Core** | **Portable Git** | [Git for Windows](https://gitforwindows.org/) | 提供完整的 Git 版本控制與 Bash 指令列環境；自動設定沙盒家目錄，避免 `.gitconfig` 殘留於宿主機。 |
+| **Runtime** | **OpenJDK 17** | [Eclipse Adoptium](https://adoptium.net/) | 長期支援版（LTS）Java 開發套件；專供 **Android 除錯環境**掛載為 `JAVA_HOME`，確保 Android CLI 穩定相容。 |
+| **Runtime** | **OpenJDK 25** | [Eclipse Adoptium](https://adoptium.net/) | 最新版 Java 開發套件；作為**開發環境（VS Code / CMD / PowerShell）**的預設 `JAVA_HOME`，供日常編譯與語言伺服器使用。 |
+| **Runtime** | **uv** | [astral-sh/uv](https://github.com/astral-sh/uv) | Rust 編寫的高速 Python 版本與套件管理器；自動將受管 Python 與虛擬環境快取隔離於 `data\.uv` 目錄中。 |
+| **Runtime** | **Node.js LTS** | [Node.js](https://nodejs.org/) | 長期支援版 JavaScript 執行環境；將全域套件（`npm -g`）與快取路徑導向 `data\.npm-global`，支援各類前端工具運作。 |
+| **Editor** | **Android CLI** | [Android Developers](https://developer.android.com/) | Android 官方命令列工具組；安裝時自動簽署授權並預裝 `platform-tools`（內含 `adb` 與 `fastboot`），免裝 Android Studio 即可連接裝置除錯。 |
+| **Editor** | **VS Code** | [Visual Studio Code](https://code.visualstudio.com/) | 輕量級跨平台程式碼編輯器；自動啟用可攜模式（`VSCODE_PORTABLE`），預裝繁體中文語系與 Python 擴充套件，並於啟動時動態同步沙盒內的 JDK 與 Python 路徑。 |
+| **Agent** | **Antigravity CLI** | [Antigravity](https://antigravity.google/) | AI 輔助開發與自動化命令列工具；認證與設定檔隔離儲存於 `data\agy-home` 目錄內，可隨時切換啟用狀態。 |
+| **Agent** | **OpenAI Codex CLI** | [openai/codex](https://github.com/openai/codex) | OpenAI 官方終端機 AI 程式設計代理（原生二進位執行檔）；設定與登入憑證自動隔離於 `data\.codex` 目錄中。 |
+| **Agent** | **OpenCode** | [anomalyco/opencode](https://github.com/anomalyco/opencode) | 開源終端機 AI 程式設計代理；設定自動隔離於 `data\.config\opencode`，支援多模型供應商切換。 |
 
+### 🔑 AI Agent 共用金鑰隔離機制
+
+若不希望在每台電腦重複登入 AI Agent，可將 `data\agent.env.example` 複製為 `data\agent.env` 並填入 API 金鑰（如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`）。每當啟動環境且掛載任一 `Agent` 類工具時，系統會自動將金鑰注入該終端機工作階段，完全不會寫入宿主機系統環境變數。
 
 ## 📁 目錄結構說明
 
-```
+```text
 PortableDEV/
 ├── _modules/
-│   ├── dev/
-│   │   ├── build.ps1         # 打包腳本：將專案組裝為 Polyglot 單一 .bat 執行檔
-│   │   └── code_dump.ps1     # 開發輔助：匯出目錄樹與完整原始碼快照
 │   ├── installers/           # 各工具獨立安裝與版本查詢模組
 │   │   ├── agy.ps1
 │   │   ├── android.ps1
+│   │   ├── codex.ps1
 │   │   ├── git.ps1
 │   │   ├── jdk.ps1
 │   │   ├── nodejs.ps1
+│   │   ├── opencode.ps1
 │   │   ├── uv.ps1
 │   │   └── vscode.ps1
-│   ├── core.psm1             # 核心函式庫
+│   ├── core.psm1             # 核心函式庫（含狀態讀寫與按需環境掛載）
 │   ├── launcher.ps1          # 主選單與環境掛載進入點
-│   ├── tools.psd1            # 工具清單與環境變數設定檔
-│   ├── ui.psm1               # 終端機介面元件
-│   └── updater.ps1           # 工具更新中心
+│   ├── tools.psd1            # 工具清單、分類、相依性與環境變數設定檔
+│   ├── ui.psm1               # 終端機介面元件與互動分頁引擎
+│   └── updater.ps1           # 工具管理中心（安裝、更新、啟用切換、移除）
 ├── start.bat                 # 開發模式啟動入口
 │
 ├── apps/                     # [執行期自動產生] 各工具解壓縮安裝目錄與快取
-├── data/                     # [執行期自動產生] 沙盒家目錄
+├── data/                     # [執行期自動產生] 沙盒家目錄、state.json 與 agent.env
 └── workspace/                # [執行期自動產生] 預設開發專案工作區
 ```
-
 
 ## 🚀 快速開始
 
@@ -59,26 +62,27 @@ PortableDEV/
 
 1. 前往本專案的 [Releases](../../releases) 頁面，下載最新版的 `PortableDEV_x.x.x.bat`。
 2. 將該檔案放入任意空白資料夾中（例如 `D:\PortableDEV\`）。
-3. 雙擊執行 `PortableDEV_x.x.x.bat`，於主選單直接選擇欲使用的環境項目（或進入 `[U] 工具更新中心`），系統便會自動下載並建置所需工具。
+3. 雙擊執行 `PortableDEV_x.x.x.bat`，進入 `[U] 工具管理中心` 挑選並安裝所需工具（全新環境可直接按 `I` 一鍵安裝推薦基礎開發套件）。
+4. 返回主選單選擇欲啟動的環境項目（`[1]~[4]`）即可秒速進入工作區。
 
 ### 方式二：原始碼執行（推薦開發者）
 
 1. Clone 本儲存庫：
 
-```
+```bash
 git clone https://github.com/p43200s/PortableDEV
 cd PortableDEV
 ```
 
-2. 執行根目錄下的 start.bat 即可開啟啟動器主選單。
+2. 執行根目錄下的 `start.bat` 即可開啟啟動器主選單。
 
 ## 📱 簡易 Android 手機最佳化範例
 
 以下是通用版 Android ADB 優化 Prompt，不限手機品牌（三星、小米、OPPO、Pixel、ASUS、Motorola 皆適用）。
 
-只要把下方整段文字複製貼到 AI 對話中，依照步驟，附上自己手機匯出的 enabled_packages.txt 檔案即可：
+只要把下方整段文字複製貼到 AI 對話中，依照步驟，附上自己手機匯出的 `enabled_packages.txt` 檔案即可：
 
-```
+```text
 你是一位精通 Android 系統底層與 ADB（Android Debug Bridge）優化的技術專家。我現在要透過電腦端的 `platform-tools`（ADB 環境），在不 Root 的情況下安全地停用手機內多餘的系統服務、遙測回報（Telemetry）、廣告追蹤與預載推廣軟體，以達到省電與減少背景喚醒的目的。
 
 請嚴格依照以下 **四階段互動流程** 協助我操作，並確保所有給我的指令都能直接複製貼上到終端機（CMD / PowerShell / Terminal）執行：
@@ -112,7 +116,7 @@ cd PortableDEV
 ## 📋 系統需求
 
 * 作業系統：Windows 10 / Windows 11（需要 PowerShell 5.1 與 curl.exe）
-* 架構：x64
+* 架構：x64 / ARM64（部分工具支援雙架構自動偵測）
 * 權限需求：無需系統管理員權限
 
 ## 🤖 AI 輔助開發聲明
@@ -122,4 +126,4 @@ cd PortableDEV
 
 ## 📄 授權條款
 
-* 本專案採用 MIT License 授權。整合之第三方工具（Git、OpenJDK、uv、Node.js、Android SDK、VS Code、Antigravity CLI）各自受其原始授權條款規範。
+* 本專案採用 MIT License 授權。整合之第三方工具（Git、OpenJDK、uv、Node.js、Android SDK、VS Code、Antigravity CLI、OpenAI Codex CLI、OpenCode）各自受其原始授權條款規範。

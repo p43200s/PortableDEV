@@ -1,4 +1,21 @@
-﻿$global:PortableUIWidth = 84
+﻿$global:PortableUIWidth = 100
+
+function Set-ConsoleViewport {
+    try {
+        $rawUI = $Host.UI.RawUI
+        $targetWidth = $global:PortableUIWidth + 4
+        if ($rawUI.BufferSize.Width -lt $targetWidth) {
+            $buf = $rawUI.BufferSize
+            $buf.Width = $targetWidth
+            $rawUI.BufferSize = $buf
+        }
+        if ($rawUI.WindowSize.Width -lt $targetWidth -and $targetWidth -le $rawUI.MaxWindowSize.Width) {
+            $win = $rawUI.WindowSize
+            $win.Width = $targetWidth
+            $rawUI.WindowSize = $win
+        }
+    } catch {}
+}
 
 function Get-LineDivider {
     param([string]$Char = "─")
@@ -73,6 +90,7 @@ function Show-Header {
         [string]$Subtitle = "",
         [string]$RootDir = $env:PORTABLE_DEV_ROOT
     )
+    Set-ConsoleViewport
     Clear-Host
     $cfg = Get-AppConfig -RootDir $RootDir
     $ver = Get-AppVersion -RootDir $RootDir
@@ -105,4 +123,106 @@ function Wait-UserPause {
     }
 }
 
-Export-ModuleMember -Function Get-LineDivider, Get-VisualWidth, Format-PadRight, Write-Status, Show-Header, Show-Footer, Wait-UserPause
+function Invoke-PagedMenu {
+    param(
+        [string]$Title,
+        [array]$Items,
+        [int]$PageSize = 7,
+        [scriptblock]$RenderHeader,
+        [scriptblock]$RenderItem,
+        [string]$ActionHint = "",
+        [string]$PromptText = "請輸入指令",
+        [string]$RootDir = $env:PORTABLE_DEV_ROOT
+    )
+
+    $totalItems = if ($Items) { $Items.Count } else { 0 }
+    $totalPages = [Math]::Max(1, [Math]::Ceiling($totalItems / $PageSize))
+    $pageIndex  = 0
+    $inputBuf   = ""
+
+    while ($true) {
+        $pageSub = if ($totalPages -gt 1) { "$Title  [第 $($pageIndex + 1) / $totalPages 頁]" } else { $Title }
+        Show-Header -Subtitle $pageSub -RootDir $RootDir
+
+        if ($RenderHeader) {
+            & $RenderHeader
+        }
+
+        if ($totalItems -eq 0) {
+            Write-Host "  (目前篩選條件下無符合項目)" -ForegroundColor DarkGray
+        } else {
+            $start = $pageIndex * $PageSize
+            $end   = [Math]::Min($start + $PageSize - 1, $totalItems - 1)
+            for ($i = $start; $i -le $end; $i++) {
+                & $RenderItem $Items[$i]
+            }
+            # 補齊空白行維持頁面高度穩定，翻頁不閃爍
+            $renderedCount = $end - $start + 1
+            for ($pad = $renderedCount; $pad -lt $PageSize; $pad++) {
+                Write-Host ""
+            }
+        }
+
+        $navHint = if ($totalPages -gt 1) {
+            " [←/PgUp] 上一頁   [→/PgDn] 下一頁   [Esc] 清空/返回"
+        } else {
+            " [Esc] 清空輸入 / 返回主選單"
+        }
+
+        $div = Get-LineDivider
+        Write-Host $div -ForegroundColor DarkCyan
+        if ($ActionHint) {
+            Write-Host $ActionHint
+        }
+        Write-Host $navHint -ForegroundColor DarkGray
+        Write-Host $div -ForegroundColor DarkCyan
+
+        Write-Host "${PromptText}: $inputBuf" -NoNewline
+
+        while ($true) {
+            $keyInfo = [Console]::ReadKey($true)
+            $key     = $keyInfo.Key
+            $ch      = $keyInfo.KeyChar
+
+            if ($key -eq [ConsoleKey]::Enter) {
+                Write-Host ""
+                return $inputBuf.Trim()
+            }
+            elseif ($key -in @([ConsoleKey]::LeftArrow, [ConsoleKey]::PageUp)) {
+                if ($totalPages -gt 1) {
+                    $pageIndex = ($pageIndex - 1 + $totalPages) % $totalPages
+                    break
+                }
+            }
+            elseif ($key -in @([ConsoleKey]::RightArrow, [ConsoleKey]::PageDown)) {
+                if ($totalPages -gt 1) {
+                    $pageIndex = ($pageIndex + 1) % $totalPages
+                    break
+                }
+            }
+            elseif ($key -eq [ConsoleKey]::Escape) {
+                if ($inputBuf.Length -gt 0) {
+                    $inputBuf = ""
+                    break
+                } else {
+                    Write-Host ""
+                    return "0"
+                }
+            }
+            elseif ($key -eq [ConsoleKey]::Backspace) {
+                if ($inputBuf.Length -gt 0) {
+                    $lastChar = $inputBuf.Substring($inputBuf.Length - 1, 1)
+                    $charW    = Get-VisualWidth -Text $lastChar
+                    $inputBuf = $inputBuf.Substring(0, $inputBuf.Length - 1)
+                    Write-Host (("`b" * $charW) + (" " * $charW) + ("`b" * $charW)) -NoNewline
+                }
+            }
+            elseif (-not [char]::IsControl($ch)) {
+                $inputBuf += $ch
+                Write-Host $ch -NoNewline
+            }
+        }
+    }
+}
+
+Export-ModuleMember -Function Set-ConsoleViewport, Get-LineDivider, Get-VisualWidth, Format-PadRight, Write-Status, Show-Header, Show-Footer, Wait-UserPause, Invoke-PagedMenu

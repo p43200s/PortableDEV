@@ -57,6 +57,117 @@ function Get-ToolMeta {
     return $toolsCfg[$ToolKey]
 }
 
+# ==============================================================================
+# 狀態管理機制 (data\state.json)
+# ==============================================================================
+
+function Get-ToolState {
+    param([string]$RootDir)
+    $stateFile = Join-Path $RootDir "data\state.json"
+    $stateMap  = @{}
+
+    if (Test-Path $stateFile) {
+        try {
+            $jsonObj = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($jsonObj) {
+                foreach ($prop in $jsonObj.PSObject.Properties) {
+                    $stateMap[$prop.Name] = [bool]$prop.Value
+                }
+            }
+        } catch {
+            # 若 state.json 格式毀損則退回預設狀態，避免阻斷啟動
+        }
+    }
+    return $stateMap
+}
+
+function Save-ToolState {
+    param(
+        [string]$RootDir,
+        [hashtable]$StateMap
+    )
+    $dataDir = Join-Path $RootDir "data"
+    if (-not (Test-Path $dataDir)) {
+        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    }
+    $stateFile = Join-Path $dataDir "state.json"
+    $ordered   = [ordered]@{}
+    foreach ($k in ($StateMap.Keys | Sort-Object)) {
+        $ordered[$k] = [bool]$StateMap[$k]
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    $jsonText  = if ($ordered.Count -gt 0) { ([PSCustomObject]$ordered | ConvertTo-Json -Depth 3) } else { "{}" }
+    [System.IO.File]::WriteAllText($stateFile, $jsonText, $utf8NoBom)
+}
+
+function Set-ToolState {
+    param(
+        [string]$RootDir,
+        [string]$ToolKey,
+        [bool]$Enabled
+    )
+    $stateMap = Get-ToolState -RootDir $RootDir
+    $stateMap[$ToolKey] = $Enabled
+    Save-ToolState -RootDir $RootDir -StateMap $stateMap
+}
+
+function Test-ToolInstalled {
+    param(
+        [string]$RootDir,
+        [string]$ToolKey
+    )
+    $meta      = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
+    $targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
+    return ((Test-Path $targetDir) -and ($null -ne (Get-ChildItem -Path $targetDir -ErrorAction SilentlyContinue | Select-Object -First 1)))
+}
+
+function Test-ToolEnabled {
+    param(
+        [string]$RootDir,
+        [string]$ToolKey,
+        [hashtable]$StateCache = $null
+    )
+    if (-not (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey)) {
+        return $false
+    }
+    $stateMap = if ($null -ne $StateCache) { $StateCache } else { Get-ToolState -RootDir $RootDir }
+    if ($stateMap.ContainsKey($ToolKey)) {
+        return [bool]$stateMap[$ToolKey]
+    }
+    # 已安裝但尚未寫入 state.json 的舊版升級工具，預設視為啟用
+    return $true
+}
+
+function Get-ToolDependents {
+    param(
+        [string]$RootDir,
+        [string]$TargetToolKey,
+        [switch]$OnlyActive
+    )
+    $toolsCfg   = Get-ToolsConfig -RootDir $RootDir
+    $stateCache = Get-ToolState -RootDir $RootDir
+    $dependents = @()
+
+    foreach ($key in $toolsCfg.Keys) {
+        if ($key -eq $TargetToolKey) { continue }
+        $meta = $toolsCfg[$key]
+        if ($meta.DependsOn -and ($meta.DependsOn -contains $TargetToolKey)) {
+            if ($OnlyActive) {
+                if (Test-ToolEnabled -RootDir $RootDir -ToolKey $key -StateCache $stateCache) {
+                    $dependents += $key
+                }
+            } else {
+                $dependents += $key
+            }
+        }
+    }
+    return $dependents
+}
+
+# ==============================================================================
+# 沙盒環境與目錄初始化
+# ==============================================================================
+
 function Set-SandboxEnvironment {
     param([string]$RootDir)
     $dataDir = Join-Path $RootDir "data"
@@ -80,6 +191,39 @@ function Initialize-PortableDirs {
         $fullPath = Join-Path $RootDir $d
         if (-not (Test-Path $fullPath)) {
             New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
+        }
+    }
+
+    # 建立 AI Agent 共用金鑰設定檔範本（不覆蓋既有檔案）
+    $envExample = Join-Path $RootDir "data\agent.env.example"
+    if (-not (Test-Path $envExample)) {
+        $sampleContent = @"
+# 將此檔案複製為 agent.env 並填入 API 金鑰
+# 啟動環境且掛載任一 AI Agent 工具時，系統將自動載入以下環境變數至當前終端機工作階段
+
+# OPENAI_API_KEY=sk-...
+# ANTHROPIC_API_KEY=sk-ant-...
+# GEMINI_API_KEY=AIza...
+"@
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($envExample, $sampleContent, $utf8NoBom)
+    }
+}
+
+function Import-AgentEnvFile {
+    param([string]$RootDir)
+    $envFile = Join-Path $RootDir "data\agent.env"
+    if (-not (Test-Path $envFile)) { return }
+
+    foreach ($line in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrEmpty($trimmed) -or $trimmed.StartsWith("#")) { continue }
+        if ($trimmed -match '^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+            $k = $Matches[1]
+            $v = $Matches[2].Trim().Trim('"').Trim("'")
+            if (-not [string]::IsNullOrEmpty($v)) {
+                [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
         }
     }
 }
@@ -174,7 +318,6 @@ function Clear-ToolDirectory {
     }
 
     try {
-        # 先移除內部檔案的唯讀/系統/隱藏屬性，避免 PortableGit 等工具重裝時刪除失敗
         cmd /c "attrib -r -s -h `"$TargetDir\*`" /s /d" 2>$null
         Remove-Item -Path $TargetDir -Recurse -Force -ErrorAction Stop
     } catch {
@@ -210,59 +353,91 @@ function Complete-ToolInstall {
     )
     $targetDir = Join-Path $RootDir "apps\$DirName"
     Set-Content -Path (Join-Path $targetDir "version.txt") -Value $Version -Encoding ASCII
+
+    # 自動將對應工具在 state.json 標記為啟用
+    $toolsCfg = Get-ToolsConfig -RootDir $RootDir
+    foreach ($k in $toolsCfg.Keys) {
+        if ($toolsCfg[$k].Dir -eq $DirName) {
+            Set-ToolState -RootDir $RootDir -ToolKey $k -Enabled $true
+            break
+        }
+    }
+
     Write-Status -Level "OK" -Message "$DirName ($Version) 安裝完成！"
 }
 
+# 保留供個別安裝腳本（如 android.ps1 需要確保 jdk17 就緒）內部呼叫
 function Confirm-ToolReady {
     param(
         [string]$RootDir,
         [string]$ToolKey,
         [hashtable]$ToolMeta
     )
-    $targetDir = Join-Path $RootDir "apps\$($ToolMeta.Dir)"
-
-    if ((Test-Path $targetDir) -and (Get-ChildItem $targetDir -ErrorAction SilentlyContinue)) {
+    if (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey) {
         return $true
     }
 
-    Write-Status -Level "WARN" -Message "尚未安裝 $($ToolMeta.Name)，正在啟動自動安裝..."
+    Write-Status -Level "WARN" -Message "相依套件 $($ToolMeta.Name) 尚未安裝，正在自動補齊..."
     $scriptName = if ($ToolMeta.Installer) { $ToolMeta.Installer } else { $ToolKey }
     $memFunc    = "Invoke-Installer_$scriptName"
     $installer  = Join-Path $RootDir "_modules\installers\$scriptName.ps1"
 
     if (Get-Command $memFunc -ErrorAction SilentlyContinue) {
         & $memFunc -RootDir $RootDir -ToolKey $ToolKey -Mode "install"
-        return (Test-Path $targetDir)
+        return (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey)
     } elseif (Test-Path $installer) {
         & $installer -RootDir $RootDir -ToolKey $ToolKey -Mode "install"
-        return (Test-Path $targetDir)
+        return (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey)
     } else {
         Write-Status -Level "ERR" -Message "找不到安裝腳本或內建模組: $scriptName"
         return $false
     }
 }
 
+# ==============================================================================
+# 狀態驅動環境掛載 (Opt-in & State-Driven)
+# ==============================================================================
+
 function Mount-PortableProfile {
     param(
         [string]$RootDir,
-        [string[]]$ToolKeys
+        [string[]]$ToolKeys,
+        [string[]]$RequiredTools = @()
     )
     Restore-BaseEnvironment
 
-    $toolsCfg = Get-ToolsConfig -RootDir $RootDir
-    $wsDir    = Join-Path $RootDir "workspace"
-    $dataDir  = Join-Path $RootDir "data"
+    $toolsCfg   = Get-ToolsConfig -RootDir $RootDir
+    $stateCache = Get-ToolState -RootDir $RootDir
+    $wsDir      = Join-Path $RootDir "workspace"
+    $dataDir    = Join-Path $RootDir "data"
+
+    # 1. 檢查核心必要工具是否已安裝且已啟用（例如進入 VS Code 必須有 vscode；Android 必須有 android 與 jdk17）
+    $missingRequired = @()
+    foreach ($reqKey in $RequiredTools) {
+        if (-not (Test-ToolEnabled -RootDir $RootDir -ToolKey $reqKey -StateCache $stateCache)) {
+            $reqName = if ($toolsCfg.ContainsKey($reqKey)) { $toolsCfg[$reqKey].Name } else { $reqKey }
+            $statusHint = if (Test-ToolInstalled -RootDir $RootDir -ToolKey $reqKey) { "已停用" } else { "未安裝" }
+            $missingRequired += "$reqName ($statusHint)"
+        }
+    }
+    if ($missingRequired.Count -gt 0) {
+        throw "啟動失敗，必要工具尚未就緒：$($missingRequired -join '、')。請先前往 [U] 工具管理中心 安裝或啟用。"
+    }
 
     Set-SandboxEnvironment -RootDir $RootDir
 
-    $addedPaths = @()
+    $addedPaths   = @()
+    $mountedTools = @()
+    $hasAgent     = $false
 
+    # 2. 僅掛載「已安裝 且 已啟用」的工具，靜默跳過未安裝或停用項目
     foreach ($key in $ToolKeys) {
-        $meta = $toolsCfg[$key]
-        if (-not (Confirm-ToolReady -RootDir $RootDir -ToolKey $key -ToolMeta $meta)) {
-            throw "模組 [$key] 初始化失敗，中止啟動。"
+        if (-not $toolsCfg.ContainsKey($key)) { continue }
+        if (-not (Test-ToolEnabled -RootDir $RootDir -ToolKey $key -StateCache $stateCache)) {
+            continue
         }
 
+        $meta   = $toolsCfg[$key]
         $appDir = Join-Path $RootDir "apps\$($meta.Dir)"
 
         foreach ($rel in $meta.Paths) {
@@ -283,52 +458,72 @@ function Mount-PortableProfile {
                 [Environment]::SetEnvironmentVariable($envKey, $val, "Process")
             }
         }
+
+        if ($meta.Category -eq "Agent") {
+            $hasAgent = $true
+        }
+        $mountedTools += $key
     }
 
-    $env:PATH = ($addedPaths -join ";") + ";" + $env:PATH
+    if ($addedPaths.Count -gt 0) {
+        $env:PATH = ($addedPaths -join ";") + ";" + $env:PATH
+    }
+
+    # 3. 若本次有掛載任何 AI Agent，自動注入 data\agent.env 內的共用 API 金鑰
+    if ($hasAgent) {
+        Import-AgentEnvFile -RootDir $RootDir
+    }
+
+    return $mountedTools
 }
 
 function Test-PortableEnvironment {
     param(
         [string]$RootDir,
-        [string[]]$ToolKeys
+        [string[]]$MountedToolKeys
     )
     $div = Get-LineDivider
     Write-Host "`n$div" -ForegroundColor DarkCyan
-    Write-Host " 環境自我檢測報告" -ForegroundColor Cyan
+    Write-Host " 環境自我檢測報告（僅檢測已啟用掛載項目）" -ForegroundColor Cyan
     Write-Host $div -ForegroundColor DarkCyan
 
     $toolsCfg = Get-ToolsConfig -RootDir $RootDir
     $hasError = $false
 
-    foreach ($key in $ToolKeys) {
-        $meta = $toolsCfg[$key]
-        if (-not $meta -or -not $meta.VerifyCmd) { continue }
+    if (-not $MountedToolKeys -or $MountedToolKeys.Count -eq 0) {
+        Write-Host "  [INFO] 目前未啟用任何可攜式工具，已進入純淨沙盒終端機。" -ForegroundColor Yellow
+    } else {
+        foreach ($key in $MountedToolKeys) {
+            $meta = $toolsCfg[$key]
+            if (-not $meta -or -not $meta.VerifyCmd) { continue }
 
-        $parts   = $meta.VerifyCmd -split '\s+', 2
-        $cmdName = $parts[0]
-        $cmdArgs = if ($parts.Count -gt 1) { $parts[1] } else { "" }
+            $parts   = $meta.VerifyCmd -split '\s+', 2
+            $cmdName = $parts[0]
+            $cmdArgs = if ($parts.Count -gt 1) { $parts[1] } else { "" }
 
-        $cmdInfo = Get-Command $cmdName -ErrorAction SilentlyContinue
-        if ($cmdInfo -and ($cmdInfo.Source -like "*$RootDir*")) {
-            $rawOut = cmd /c "`"$($cmdInfo.Source)`" $cmdArgs 2>&1"
-            $lines  = @($rawOut | Where-Object { $_ -and $_.ToString().Trim() -ne "" })
-            $verOut = if ($key -eq "android") {
-                ($lines | Select-Object -Last 1).ToString().Trim()
+            $cmdInfo = Get-Command $cmdName -ErrorAction SilentlyContinue
+            if ($cmdInfo -and ($cmdInfo.Source -like "*$RootDir*")) {
+                $rawOut = cmd /c "`"$($cmdInfo.Source)`" $cmdArgs 2>&1"
+                $lines  = @($rawOut | Where-Object { $_ -and $_.ToString().Trim() -ne "" })
+                $verOut = if ($key -eq "android") {
+                    ($lines | Select-Object -Last 1).ToString().Trim()
+                } else {
+                    ($lines | Select-Object -First 1).ToString().Trim()
+                }
+                Write-Host ("  [OK] {0,-10} -> {1}" -f $key.ToUpper(), $verOut) -ForegroundColor Green
             } else {
-                ($lines | Select-Object -First 1).ToString().Trim()
+                $actual = if ($cmdInfo) { $cmdInfo.Source } else { "找不到執行檔" }
+                Write-Host ("  [FAIL] {0,-8} -> 路徑異常 ($actual)" -f $key.ToUpper()) -ForegroundColor Red
+                $hasError = $true
             }
-            Write-Host ("  [OK] {0,-10} -> {1}" -f $key.ToUpper(), $verOut) -ForegroundColor Green
-        } else {
-            $actual = if ($cmdInfo) { $cmdInfo.Source } else { "找不到執行檔" }
-            Write-Host ("  [FAIL] {0,-8} -> 路徑異常 ($actual)" -f $key.ToUpper()) -ForegroundColor Red
-            $hasError = $true
         }
     }
 
     Write-Host $div -ForegroundColor DarkGray
     Write-Host "  沙盒家目錄    : $env:USERPROFILE" -ForegroundColor Gray
-    Write-Host "  NPM 全域目錄  : $env:NPM_CONFIG_PREFIX" -ForegroundColor Gray
+    if ($env:NPM_CONFIG_PREFIX) {
+        Write-Host "  NPM 全域目錄  : $env:NPM_CONFIG_PREFIX" -ForegroundColor Gray
+    }
     if ($env:UV_PYTHON_INSTALL_DIR) {
         Write-Host "  UV Python目錄 : $env:UV_PYTHON_INSTALL_DIR" -ForegroundColor Gray
     }
@@ -346,7 +541,6 @@ function Test-PortableEnvironment {
 function Get-GitHubLatestTag {
     param([string]$Repo)
     $latestUrl = "https://github.com/$Repo/releases/latest"
-    # 利用 curl.exe 僅抓取標頭並追蹤重導向 (-sIL)，從最終有效網址 (%{url_effective}) 擷取版號
     $effectiveUrl = & curl.exe -sIL -o NUL -w "%{url_effective}" "$latestUrl"
     if ($LASTEXITCODE -eq 0 -and $effectiveUrl -match '/releases/tag/([^/\s]+)$') {
         return $Matches[1]
@@ -354,4 +548,4 @@ function Get-GitHubLatestTag {
     throw "無法從 GitHub 取得 $Repo 最新版本資訊"
 }
 
-Export-ModuleMember -Function Restore-BaseEnvironment, Get-AppConfig, Get-AppVersion, Get-ToolsConfig, Get-ToolMeta, Set-SandboxEnvironment, Initialize-PortableDirs, Get-UvPythonExe, Initialize-VSCodeConfig, Get-CachedPackage, Clear-ToolDirectory, Get-7ZipPath, Complete-ToolInstall, Confirm-ToolReady, Mount-PortableProfile, Test-PortableEnvironment, Get-GitHubLatestTag
+Export-ModuleMember -Function Restore-BaseEnvironment, Get-AppConfig, Get-AppVersion, Get-ToolsConfig, Get-ToolMeta, Get-ToolState, Save-ToolState, Set-ToolState, Test-ToolInstalled, Test-ToolEnabled, Get-ToolDependents, Set-SandboxEnvironment, Initialize-PortableDirs, Import-AgentEnvFile, Get-UvPythonExe, Initialize-VSCodeConfig, Get-CachedPackage, Clear-ToolDirectory, Get-7ZipPath, Complete-ToolInstall, Confirm-ToolReady, Mount-PortableProfile, Test-PortableEnvironment, Get-GitHubLatestTag

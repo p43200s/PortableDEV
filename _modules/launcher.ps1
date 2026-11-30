@@ -17,7 +17,6 @@ function Sync-VSCodeSettings {
     $uvPyRoot      = Join-Path $RootDir "data\.uv\python"
     $uvPyExe       = Get-UvPythonExe -RootDir $RootDir
     $pythonExePath = if ($uvPyExe) { [System.IO.Path]::GetFullPath($uvPyExe.FullName) } else { "python" }
-    $javaHomePath  = [System.IO.Path]::GetFullPath($env:JAVA_HOME)
 
     $cfg = if (Test-Path $settingsFile) {
         try { Get-Content $settingsFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { [PSCustomObject]@{} }
@@ -25,10 +24,16 @@ function Sync-VSCodeSettings {
         [PSCustomObject]@{}
     }
 
-    $cfg | Add-Member -MemberType NoteProperty -Name "java.jdt.ls.java.home" -Value $javaHomePath -Force
-    $cfg | Add-Member -MemberType NoteProperty -Name "java.configuration.runtimes" -Value @(
-        [PSCustomObject]@{ name = "JavaSE-25"; path = $javaHomePath; default = $true }
-    ) -Force
+    if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME) -and (Test-Path $env:JAVA_HOME)) {
+        $javaHomePath = [System.IO.Path]::GetFullPath($env:JAVA_HOME)
+        $cfg | Add-Member -MemberType NoteProperty -Name "java.jdt.ls.java.home" -Value $javaHomePath -Force
+        $cfg | Add-Member -MemberType NoteProperty -Name "java.configuration.runtimes" -Value @(
+            [PSCustomObject]@{ name = "JavaSE-25"; path = $javaHomePath; default = $true }
+        ) -Force
+    } else {
+        $cfg.PSObject.Properties.Remove("java.jdt.ls.java.home")
+        $cfg.PSObject.Properties.Remove("java.configuration.runtimes")
+    }
 
     if (Test-Path $uvPyRoot) {
         $cfg | Add-Member -MemberType NoteProperty -Name "python-envs.globalSearchPaths" -Value @([System.IO.Path]::GetFullPath($uvPyRoot)) -Force
@@ -58,7 +63,6 @@ function Start-PortableVSCode {
 
     Sync-VSCodeSettings -RootDir $RootDir -UserConfigDir $vsPaths.UserConfigDir -WorkspaceDir $WorkspaceDir
 
-    # 偵測初次啟動或資料夾移動/更名：清除寫死舊路徑的快取並預熱重建 languagepacks.json
     $pathMarker    = Join-Path $vsPaths.DataDir "last_root.txt"
     $lastRoot      = if (Test-Path $pathMarker) { (Get-Content $pathMarker -First 1).Trim() } else { "" }
     $langPackCache = Join-Path $vsPaths.UserDataDir "languagepacks.json"
@@ -95,62 +99,82 @@ function Start-PortableVSCode {
     Start-Process -FilePath "cmd.exe" -ArgumentList $argStr -WorkingDirectory $WorkspaceDir -WindowStyle Hidden
 }
 
+function Get-EnvironmentSummary {
+    param([string]$RootDir)
+    $toolsCfg    = Get-ToolsConfig -RootDir $RootDir
+    $stateCache  = Get-ToolState -RootDir $RootDir
+    $orderedKeys = @($toolsCfg.Keys | Sort-Object { if ($toolsCfg[$_].Order) { $toolsCfg[$_].Order } else { 999 } })
+
+    $enabledTools  = @()
+    $enabledAgents = @()
+
+    foreach ($k in $orderedKeys) {
+        if (Test-ToolEnabled -RootDir $RootDir -ToolKey $k -StateCache $stateCache) {
+            $meta = $toolsCfg[$k]
+            $enabledTools += $meta.Name
+            if ($meta.Category -eq "Agent") {
+                $enabledAgents += $meta.Name
+            }
+        }
+    }
+
+    return @{
+        TotalTools = $toolsCfg.Count
+        EnabledCnt = $enabledTools.Count
+        AgentsText = if ($enabledAgents.Count -gt 0) { $enabledAgents -join "、" } else { "無（可至管理中心安裝或啟用）" }
+    }
+}
+
 $isSingleFileMode = [bool]$global:PortableCoreSourceB64
 
 while ($true) {
-    $appCfg = Get-AppConfig -RootDir $RootDir
-    $appVer = Get-AppVersion -RootDir $RootDir
+    $appCfg  = Get-AppConfig -RootDir $RootDir
+    $appVer  = Get-AppVersion -RootDir $RootDir
+    $summary = Get-EnvironmentSummary -RootDir $RootDir
     $Host.UI.RawUI.WindowTitle = "$($appCfg.AppName) v$appVer (Portable Dev)"
 
     Show-Header -Subtitle "主選單" -RootDir $RootDir
-    Write-Host "  [1] VS Code       (JDK 25 + uv Python + Node + Git + Agy + VSCode)"
-    Write-Host "  [2] CMD 控制台    (JDK 25 + uv Python + Node + Git + Agy)"
-    Write-Host "  [3] PowerShell    (JDK 25 + uv Python + Node + Git + Agy)"
-    Write-Host "  [4] Android 除錯  (JDK 17 + uv Python + Android CLI)"
+    Write-Host "  環境狀態：已啟用 $($summary.EnabledCnt) / $($summary.TotalTools) 項工具" -ForegroundColor DarkCyan
+    Write-Host "  已啟用代理：$($summary.AgentsText)" -ForegroundColor DarkCyan
+    Write-Host (Get-LineDivider) -ForegroundColor DarkGray
+    Write-Host "  [1] VS Code"
+    Write-Host "  [2] CMD 控制台"
+    Write-Host "  [3] PowerShell"
+    Write-Host "  [4] Android 除錯"
     Write-Host ""
-    Write-Host "  [U] 工具更新中心" -ForegroundColor Yellow
+    Write-Host "  [U] 工具管理中心" -ForegroundColor Yellow
 
-    if (-not $isSingleFileMode) {
-        Write-Host ""
-        Write-Host "  [B] 單檔封裝打包 (PortableDEV_$appVer.bat)" -ForegroundColor DarkCyan
-        Write-Host "  [O] 匯出專案原始碼快照 (PortableDEV_$appVer.txt)" -ForegroundColor DarkCyan
-        Show-Footer -HintText " [0] 離開系統"
-        $choice = (Read-Host "請選擇啟動項目 [0-4 / U / B / O]").Trim()
-    } else {
-        Show-Footer -HintText " [0] 離開系統"
-        $choice = (Read-Host "請選擇啟動項目 [0-4 / U]").Trim()
-    }
+    Show-Footer -HintText " [0] 離開系統"
+    $choice = (Read-Host "請選擇啟動項目 [0-4 / U]").Trim()
 
     if ($choice -eq "0") { exit }
     if ($choice -ieq "U") {
         & (Join-Path $PSScriptRoot "updater.ps1")
         continue
     }
-    if ($choice -ieq "B" -and -not $isSingleFileMode) {
-        try {
-            & (Join-Path $PSScriptRoot "dev\build.ps1") -RootDir $RootDir
-        } catch {
-            Write-Status -Level "ERR" -Message $_.Exception.Message
-        }
-        Wait-UserPause
-        continue
-    }
-    if ($choice -ieq "O" -and -not $isSingleFileMode) {
-        try {
-            & (Join-Path $PSScriptRoot "dev\code_dump.ps1") -RootDir $RootDir
-        } catch {
-            Write-Status -Level "ERR" -Message $_.Exception.Message
-        }
-        Wait-UserPause
-        continue
-    }
 
     try {
         $profileMap = @{
-            "1" = @{ Title = "Portable VS Code [JDK 25]";      Tools = @("git", "jdk25", "uv", "nodejs", "agy", "vscode") }
-            "2" = @{ Title = "Portable Dev CMD [JDK 25]";      Tools = @("git", "jdk25", "uv", "nodejs", "agy") }
-            "3" = @{ Title = "Portable Dev PS [JDK 25]";       Tools = @("git", "jdk25", "uv", "nodejs", "agy") }
-            "4" = @{ Title = "Portable Android Debug [JDK 17]";     Tools = @("git", "jdk17", "uv", "nodejs", "android") }
+            "1" = @{
+                Title    = "Portable VS Code"
+                Tools    = @("git", "jdk25", "uv", "nodejs", "agy", "codex", "opencode", "vscode")
+                Required = @("vscode")
+            }
+            "2" = @{
+                Title    = "Portable Dev CMD"
+                Tools    = @("git", "jdk25", "uv", "nodejs", "agy", "codex", "opencode")
+                Required = @()
+            }
+            "3" = @{
+                Title    = "Portable Dev PS"
+                Tools    = @("git", "jdk25", "uv", "nodejs", "agy", "codex", "opencode")
+                Required = @()
+            }
+            "4" = @{
+                Title    = "Portable Android Debug [JDK 17]"
+                Tools    = @("git", "jdk17", "uv", "nodejs", "android")
+                Required = @("android", "jdk17")
+            }
         }
 
         if (-not $profileMap.ContainsKey($choice)) { continue }
@@ -158,8 +182,14 @@ while ($true) {
         $selected = $profileMap[$choice]
         Write-Host ""
         Write-Status -Level "INFO" -Message "正在掛載 $($selected.Title)..."
-        Mount-PortableProfile -RootDir $RootDir -ToolKeys $selected.Tools
-        Test-PortableEnvironment -RootDir $RootDir -ToolKeys $selected.Tools
+        $mountedTools = @(Mount-PortableProfile -RootDir $RootDir -ToolKeys $selected.Tools -RequiredTools $selected.Required)
+        Test-PortableEnvironment -RootDir $RootDir -MountedToolKeys $mountedTools
+
+        $toolsCfg      = Get-ToolsConfig -RootDir $RootDir
+        $mountedAgents = @($mountedTools | Where-Object { $toolsCfg[$_].Category -eq "Agent" } | ForEach-Object { $toolsCfg[$_].Name })
+        if ($mountedAgents.Count -gt 0) {
+            Write-Status -Level "INFO" -Message "本次已掛載 AI Agent：$($mountedAgents -join '、')"
+        }
 
         $wsDir = Join-Path $RootDir "workspace"
         Set-Location $wsDir
@@ -175,7 +205,6 @@ while ($true) {
             }
             { $_ -in "3", "4" } {
                 if ($choice -eq "4") {
-                    # 取得宿主機真實使用者家目錄，避免受沙盒環境變數干擾
                     $realHostProfile   = [Environment]::GetFolderPath("UserProfile")
                     $hostAndroidDir    = Join-Path $realHostProfile ".android"
                     $sandboxAndroidDir = Join-Path $RootDir "data\.android"
@@ -194,7 +223,6 @@ while ($true) {
                                 cmd /c rmdir "`"$hostAndroidDir`"" 2>$null | Out-Null
                             }
                         } else {
-                            # 若原本存在實體資料夾，先將內部金鑰搶救備份進沙盒再移除實體目錄
                             & adb kill-server 2>$null | Out-Null
                             Copy-Item -Path (Join-Path $hostAndroidDir "*") -Destination $sandboxAndroidDir -Recurse -Force -ErrorAction SilentlyContinue
                             Remove-Item -Path $hostAndroidDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -202,10 +230,8 @@ while ($true) {
                     }
 
                     if ($needLink) {
-                        # 改用 PowerShell 原生管線 | Out-Null 丟棄輸出，避免觸發 >nul 的 FileStream 裝置錯誤
                         cmd /c mklink /J "`"$hostAndroidDir`"" "`"$sandboxAndroidDir`"" 2>$null | Out-Null
 
-                        # 容錯機制：若位於非 NTFS 隨身碟導致 Junction 建立失敗，自動退回實體檔案同步
                         if (-not (Test-Path -LiteralPath $hostAndroidDir)) {
                             New-Item -ItemType Directory -Path $hostAndroidDir -Force | Out-Null
                             Copy-Item -Path (Join-Path $sandboxAndroidDir "adbkey*") -Destination $hostAndroidDir -Force -ErrorAction SilentlyContinue

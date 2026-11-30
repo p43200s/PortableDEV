@@ -1,0 +1,45 @@
+# ==============================================================================
+# 【常用 Git 同步與發佈指令備忘】
+#
+# ** 記得切換資料夾 cd PortableDEV **
+#
+# 1. 拉取遠端最新進度：
+#    git pull origin main
+#
+# 2. 打包並上傳新版本（本機先執行 .\dev\build.ps1 產出 PortableDEV_x.x.x.bat）：
+#    git status
+#    git add .
+#    git commit -m "Release v0.4.0"
+#    git push origin main
+#    git tag v0.4.0
+#    git push origin v0.4.0
+#
+# 3. 標籤打錯要重發：
+#    git tag -d v0.4.0
+#    git push origin :refs/tags/v0.4.0
+#
+# 4. 還原單一檔案的未提交修改：
+#    git checkout -- _modules/launcher.ps1
+# ==============================================================================
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: PortableDEV ${{ github.ref_name }}
+          files: PortableDEV_*.bat
+          generate_release_notes: true

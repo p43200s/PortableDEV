@@ -1,5 +1,25 @@
 # 更新日誌
 
+## [0.4.0] - 2026-11-30
+
+### 新增
+
+- **聲明式按需裝配架構 (`Opt-in & State-Driven`)**：徹底取消啟動環境時的自動下載機制，改以 `data\state.json` 持久化記錄各工具的啟用偏好；唯有「已安裝且已啟用」的工具才會動態注入 `PATH` 與環境變數。
+- **新增多款 AI Agent 支援**：新增 **OpenAI Codex CLI**（`codex.ps1`）與 **OpenCode**（`opencode.ps1`）原生獨立執行檔安裝器，並與現有的 **Antigravity CLI (`agy`)** 共同納入可選安裝與獨立啟用體系。
+- **AI Agent 共用金鑰隔離注入 (`data\agent.env`)**：啟動環境並掛載任一 AI Agent 時，自動讀取沙盒內的 `data\agent.env`（同步提供 `data\agent.env.example` 範本）注入 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 等環境變數，不污染宿主機。
+- **高容量互動分頁引擎 (`Invoke-PagedMenu`)**：在 `ui.psm1` 實作全鍵盤緩衝區接管（`[Console]::ReadKey($true)`），支援方向鍵／`PageUp`／`PageDown` 循環翻頁、跨頁保留輸入字串與兩段式 `Esc` 清除／返回。
+- **工具管理中心完整 CRUD 與相依性檢查**：原 `[U] 工具更新中心` 升級為「工具管理中心」，新增類別篩選（`[F]`）、單筆／多筆啟用停用切換（`[T]`）、徹底移除（`[D]`）、初次建置基礎套件（`[I]`）以及 `DependsOn` 相依性防呆警告。
+
+### 調整
+
+- **工具設定中繼資料擴充 (`tools.psd1`)**：為所有工具新增 `Category`（分類）、`RequiredFor`（適用模式）與 `DependsOn`（依賴項）欄位，並將終端機視窗寬度調整為 `100` 欄以完整容納多欄位狀態表格。
+- **主選單動態環境摘要 (`launcher.ps1`)**：主選單頂部即時顯示目前已啟用的工具總數與啟用中的 AI Agent 清單，不再於選單文字寫死固定工具組合。
+- **批次更新 `[A]` 行為優化**：按下 `[A]` 僅針對「已安裝且有新版本」的工具執行更新，避免誤裝未使用的可選 AI Agent。
+
+### 修復
+
+- **未安裝 JDK 時啟動 VS Code 路徑例外**：修正 `Sync-VSCodeSettings` 在 `$env:JAVA_HOME` 為空值時呼叫 `[System.IO.Path]::GetFullPath()` 導致拋出「不合法的路徑格式」錯誤的問題。
+
 ## [0.3.0] - 2026-11-23
 
 ### 新增

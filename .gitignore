@@ -3,9 +3,6 @@
 /data/
 /workspace/
 
-# 打包產出的單一執行檔（建議透過 GitHub Releases 分發）
-PortableDEV_*.bat
-
 # 開發輔助匯出檔
 code_dump.txt
 

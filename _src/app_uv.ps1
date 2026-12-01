@@ -1,8 +1,7 @@
-﻿param([string]$RootDir, [string]$ToolKey = "uv", [string]$Mode = "install")
+﻿param([string]$RootDir, [string]$ToolKey = "git", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-$modRoot = Split-Path -Parent $PSScriptRoot
-if (-not (Get-Module -Name "ui"))   { Import-Module (Join-Path $modRoot "ui.psm1") -Global }
-if (-not (Get-Module -Name "core")) { Import-Module (Join-Path $modRoot "core.psm1") -Global }
+if (-not (Get-Module -Name "ui_menu"))  { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
+if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 $meta = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
 
@@ -32,9 +31,24 @@ Set-SandboxEnvironment -RootDir $RootDir
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $RootDir "data\.uv\python"
 $env:UV_PYTHON_BIN_DIR     = Join-Path $RootDir "data\.local\bin"
 $env:UV_CACHE_DIR          = Join-Path $RootDir "data\.uv\cache"
+$env:UV_PYTHON_PREFERENCE  = "only-managed"
 $uvExe = Join-Path $targetDir "uv.exe"
 
 Write-Status -Level "INFO" -Message "正在透過 uv 檢查並安裝受管 Python 環境至沙盒..."
-& $uvExe python install --default
+
+$prevErrPref = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $uvExe python install --default
+    if ($LASTEXITCODE -ne 0) {
+        Write-Status -Level "WARN" -Message "偵測到 --default 參數不相容，改用標準模式安裝受管 Python..."
+        & $uvExe python install
+        if ($LASTEXITCODE -ne 0) {
+            throw "uv 受管 Python 安裝失敗 (結束代碼: $LASTEXITCODE)"
+        }
+    }
+} finally {
+    $ErrorActionPreference = $prevErrPref
+}
 
 Complete-ToolInstall -RootDir $RootDir -DirName $meta.Dir -Version $ver

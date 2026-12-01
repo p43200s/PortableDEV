@@ -1,8 +1,7 @@
-﻿param([string]$RootDir, [string]$ToolKey = "codex", [string]$Mode = "install")
+﻿param([string]$RootDir, [string]$ToolKey = "git", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-$modRoot = Split-Path -Parent $PSScriptRoot
-if (-not (Get-Module -Name "ui"))   { Import-Module (Join-Path $modRoot "ui.psm1") -Global }
-if (-not (Get-Module -Name "core")) { Import-Module (Join-Path $modRoot "core.psm1") -Global }
+if (-not (Get-Module -Name "ui_menu"))  { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
+if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 $meta = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
 

@@ -1,22 +1,22 @@
 ﻿$ErrorActionPreference = "Stop"
-$RootDir    = Split-Path -Parent $PSScriptRoot
-$modulesDir = Join-Path $RootDir "_modules"
+$RootDir = Split-Path -Parent $PSScriptRoot
+$srcDir  = $PSScriptRoot
 
-Import-Module (Join-Path $modulesDir "ui.psm1") -Force
-Import-Module (Join-Path $modulesDir "core.psm1") -Force
+Import-Module (Join-Path $srcDir "ui_menu.psm1") -Force
+Import-Module (Join-Path $srcDir "sys_core.psm1") -Force
 
 $verTag     = (Get-AppConfig -RootDir $RootDir).AppVer
 $outputFile = "PortableDEV_${verTag}.txt"
 $outputPath = Join-Path $RootDir $outputFile
 
-$excludeDirs = @("apps", "data", "workspace", ".git", "_dev", ".github")
+$excludeDirs = @("apps", "data", "workspace", ".git", ".github")
 $includeExts = @(".bat", ".ps1", ".psm1", ".psd1", ".md")
 
 function Get-ProjectFiles ([string]$Dir) {
     foreach ($item in (Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
         if ($item.PSIsContainer) {
             if ($item.Name -notin $excludeDirs) { Get-ProjectFiles $item.FullName }
-        } elseif (($item.Extension -in $includeExts) -and ($item.Name -notlike "PortableDEV_*")) {
+        } elseif (($item.Extension -in $includeExts) -and ($item.Name -notlike "PortableDEV_*") -and ($item.Name -notlike "dev_*")) {
             $item
         }
     }

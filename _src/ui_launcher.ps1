@@ -2,8 +2,8 @@
 $RootDir = if ($env:PORTABLE_DEV_ROOT) { $env:PORTABLE_DEV_ROOT } else { Split-Path -Parent $PSScriptRoot }
 $env:PORTABLE_DEV_ROOT = $RootDir
 
-if (-not (Get-Module -Name "ui"))   { Import-Module (Join-Path $PSScriptRoot "ui.psm1") -Global }
-if (-not (Get-Module -Name "core")) { Import-Module (Join-Path $PSScriptRoot "core.psm1") -Global }
+if (-not (Get-Module -Name "ui_menu"))   { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
+if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 Initialize-PortableDirs -RootDir $RootDir
 
@@ -149,7 +149,7 @@ while ($true) {
 
     if ($choice -eq "0") { exit }
     if ($choice -ieq "U") {
-        & (Join-Path $PSScriptRoot "updater.ps1")
+        & (Join-Path $PSScriptRoot "ui_updater.ps1")
         continue
     }
 

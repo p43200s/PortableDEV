@@ -1,8 +1,8 @@
 ﻿$ErrorActionPreference = "Stop"
 $RootDir = if ($env:PORTABLE_DEV_ROOT) { $env:PORTABLE_DEV_ROOT } else { Split-Path -Parent $PSScriptRoot }
 
-if (-not (Get-Module -Name "ui"))   { Import-Module (Join-Path $PSScriptRoot "ui.psm1") -Global }
-if (-not (Get-Module -Name "core")) { Import-Module (Join-Path $PSScriptRoot "core.psm1") -Global }
+if (-not (Get-Module -Name "ui_menu"))   { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
+if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 Initialize-PortableDirs -RootDir $RootDir
 
@@ -103,7 +103,7 @@ function Invoke-ToolInstallBatch {
             if (Get-Command $memFunc -ErrorAction SilentlyContinue) {
                 & $memFunc -RootDir $RootDir -ToolKey $t.Key -Mode "install"
             } else {
-                $installer = Join-Path $PSScriptRoot "installers\$scriptName.ps1"
+                $installer = Join-Path $RootDir "_src\app_$scriptName.ps1"
                 if (-not (Test-Path $installer)) {
                     throw "尚未實作安裝模組: $scriptName.ps1"
                 }
@@ -250,9 +250,9 @@ while ($true) {
                 try {
                     $global:PortableAppConfig = $AppCfg
                     $uiSrc = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($UiB64))
-                    New-Module -Name "PortableUI" -ScriptBlock ([ScriptBlock]::Create($uiSrc)) | Import-Module -Force
+                    New-Module -Name "ui_menu" -ScriptBlock ([ScriptBlock]::Create($uiSrc)) | Import-Module -Force
                     $coreSrc = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($CoreB64))
-                    New-Module -Name "PortableCore" -ScriptBlock ([ScriptBlock]::Create($coreSrc)) | Import-Module -Force
+                    New-Module -Name "sys_core" -ScriptBlock ([ScriptBlock]::Create($coreSrc)) | Import-Module -Force
                     $sb = [ScriptBlock]::Create($FuncBody)
                     $info = & $sb -RootDir $Root -ToolKey $Key -Mode "query"
                     if ($info -and $info.Version) { return $info.Version }
@@ -264,7 +264,7 @@ while ($true) {
                 }
             }).AddArgument($global:PortableUISourceB64).AddArgument($global:PortableCoreSourceB64).AddArgument($global:PortableAppConfig).AddArgument($funcBody).AddArgument($RootDir).AddArgument($key)
         } else {
-            $installer = Join-Path $PSScriptRoot "installers\$scriptName.ps1"
+            $installer = Join-Path $RootDir "_src\app_$scriptName.ps1"
             [void]$ps.AddScript({
                 param($InstallerPath, $Root, $Key)
                 $ErrorActionPreference = "Stop"

@@ -27,7 +27,7 @@ function Get-AppConfig {
     if ($global:PortableAppConfig) {
         return $global:PortableAppConfig
     }
-    $psdPath = Join-Path $RootDir "_modules\tools.psd1"
+    $psdPath = Join-Path $RootDir "_src\sys_tools.psd1"
     if (Test-Path $psdPath) {
         $global:PortableAppConfig = Import-PowerShellDataFile $psdPath
         return $global:PortableAppConfig
@@ -380,7 +380,7 @@ function Confirm-ToolReady {
     Write-Status -Level "WARN" -Message "相依套件 $($ToolMeta.Name) 尚未安裝，正在自動補齊..."
     $scriptName = if ($ToolMeta.Installer) { $ToolMeta.Installer } else { $ToolKey }
     $memFunc    = "Invoke-Installer_$scriptName"
-    $installer  = Join-Path $RootDir "_modules\installers\$scriptName.ps1"
+    $installer  = Join-Path $RootDir "_src\app_$scriptName.ps1"
 
     if (Get-Command $memFunc -ErrorAction SilentlyContinue) {
         & $memFunc -RootDir $RootDir -ToolKey $ToolKey -Mode "install"

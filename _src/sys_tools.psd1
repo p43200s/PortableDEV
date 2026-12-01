@@ -1,6 +1,6 @@
 ﻿@{
     AppName = "可攜式開發環境啟動器"
-    AppVer  = "0.4.0"
+    AppVer  = "0.4.1"
 
     Tools = @{
         git = @{

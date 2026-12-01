@@ -1,5 +1,22 @@
 # 更新日誌
 
+## [0.4.1] - 2026-12-01
+
+### 調整
+
+- **專案原始碼目錄扁平化重構 (`_src/`)**：將原有的 `_modules/`、`_modules/installers/` 與 `_dev/` 整併至單一層級的 `_src/` 目錄，並依職責導入統一命名規範：
+  - `sys_*`：底層核心函式庫與靜態設定（`sys_core.psm1`、`sys_tools.psd1`）。
+  - `ui_*`：終端機介面元件與視圖流程（`ui_menu.psm1`、`ui_launcher.ps1`、`ui_updater.ps1`）。
+  - `app_*`：各工具獨立安裝與版本查詢器（`app_git.ps1`、`app_uv.ps1` 等）。
+  - `dev_*`：專案打包與快照匯出工具（`dev_build.ps1`、`dev_code_dump.ps1`）。
+- **受管 Python 環境隔離強化 (`app_uv.ps1`)**：設定 `UV_PYTHON_PREFERENCE=only-managed` 強制忽略宿主機系統 Python，並為 `uv python install --default` 加入參數相容降級保護與結束代碼驗證。
+
+### 修復
+
+- **Portable Git 下載 404 錯誤 (`app_git.ps1`)**：捨棄舊版硬編碼檔名拼湊規則，改為從 GitHub Releases `expanded_assets` 頁面動態解析符合系統架構（`64-bit` / `arm64`）的 `.7z.exe` 真實下載連結。
+- **單檔封裝模式平行查詢模組名稱不符 (`ui_updater.ps1` / `dev_build.ps1`)**：將單檔執行模式下 Runspace 與記憶體模組的名稱統一對齊為 `ui_menu` 與 `sys_core`，修正封裝後的 `.bat` 在工具管理中心查詢版本時找不到模組的錯誤。
+- **PowerShell 5.1 編碼解析錯位防護**：統一原始碼檔案編碼（UTF-8 with BOM），避免繁體中文 Windows 環境下 PowerShell 5.1 以 Big5 預設編碼讀取時發生雙引號吃字與語法剖析錯誤。
+
 ## [0.4.0] - 2026-11-30
 
 ### 新增

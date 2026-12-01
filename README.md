@@ -33,22 +33,23 @@
 
 ```text
 PortableDEV/
-├── _modules/
-│   ├── installers/           # 各工具獨立安裝與版本查詢模組
-│   │   ├── agy.ps1
-│   │   ├── android.ps1
-│   │   ├── codex.ps1
-│   │   ├── git.ps1
-│   │   ├── jdk.ps1
-│   │   ├── nodejs.ps1
-│   │   ├── opencode.ps1
-│   │   ├── uv.ps1
-│   │   └── vscode.ps1
-│   ├── core.psm1             # 核心函式庫（含狀態讀寫與按需環境掛載）
-│   ├── launcher.ps1          # 主選單與環境掛載進入點
-│   ├── tools.psd1            # 工具清單、分類、相依性與環境變數設定檔
-│   ├── ui.psm1               # 終端機介面元件與互動分頁引擎
-│   └── updater.ps1           # 工具管理中心（安裝、更新、啟用切換、移除）
+├── _src/                     # 扁平化原始碼目錄（模組、介面、安裝器與開發腳本）
+│   ├── app_agy.ps1           # Antigravity CLI 安裝與版本查詢模組
+│   ├── app_android.ps1       # Android CLI 安裝與版本查詢模組
+│   ├── app_codex.ps1         # OpenAI Codex CLI 安裝與版本查詢模組
+│   ├── app_git.ps1           # Portable Git 安裝與版本查詢模組
+│   ├── app_jdk.ps1           # Eclipse Adoptium OpenJDK 安裝與版本查詢模組
+│   ├── app_nodejs.ps1        # Node.js LTS 安裝與版本查詢模組
+│   ├── app_opencode.ps1      # OpenCode 安裝與版本查詢模組
+│   ├── app_uv.ps1            # uv 與受管 Python 安裝與版本查詢模組
+│   ├── app_vscode.ps1        # VS Code 可攜版與擴充套件安裝模組
+│   ├── dev_build.ps1         # 單檔封裝（Polyglot .bat）建置工具
+│   ├── dev_code_dump.ps1     # 專案原始碼快照匯出工具
+│   ├── sys_core.psm1         # 核心函式庫（狀態讀寫、快取下載與按需環境掛載）
+│   ├── sys_tools.psd1        # 工具清單、分類、相依性與環境變數設定檔
+│   ├── ui_launcher.ps1       # 主選單與環境掛載進入點
+│   ├── ui_menu.psm1          # 終端機介面元件與互動分頁引擎
+│   └── ui_updater.ps1        # 工具管理中心（安裝、更新、啟用切換、移除）
 ├── start.bat                 # 開發模式啟動入口
 │
 ├── apps/                     # [執行期自動產生] 各工具解壓縮安裝目錄與快取

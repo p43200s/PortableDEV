@@ -22,6 +22,12 @@ function Restore-BaseEnvironment {
     }
 }
 
+function Get-SystemArch {
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($arch -eq "ARM64") { return "arm64" }
+    return "x64"
+}
+
 function Get-AppConfig {
     param([string]$RootDir = $env:PORTABLE_DEV_ROOT)
     if ($global:PortableAppConfig) {
@@ -52,7 +58,7 @@ function Get-ToolMeta {
     )
     $toolsCfg = Get-ToolsConfig -RootDir $RootDir
     if (-not $toolsCfg.ContainsKey($ToolKey)) {
-        throw "在 tools.psd1 中找不到工具定義: [$ToolKey]"
+        throw "在 sys_tools.psd1 中找不到工具定義: [$ToolKey]"
     }
     return $toolsCfg[$ToolKey]
 }
@@ -270,6 +276,45 @@ function Initialize-VSCodeConfig {
     }
 }
 
+function Sync-AndroidUserHome {
+    param([string]$RootDir)
+    $realHostProfile   = [Environment]::GetFolderPath("UserProfile")
+    $hostAndroidDir    = Join-Path $realHostProfile ".android"
+    $sandboxAndroidDir = Join-Path $RootDir "data\.android"
+
+    if (-not (Test-Path $sandboxAndroidDir)) {
+        New-Item -ItemType Directory -Path $sandboxAndroidDir -Force | Out-Null
+    }
+
+    $needLink = $true
+    if (Test-Path -LiteralPath $hostAndroidDir) {
+        $item = Get-Item -LiteralPath $hostAndroidDir -Force
+        if ($item.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
+            if ($item.Target -contains $sandboxAndroidDir) {
+                $needLink = $false
+            } else {
+                cmd /c rmdir "`"$hostAndroidDir`"" 2>$null | Out-Null
+            }
+        } else {
+            & adb kill-server 2>$null | Out-Null
+            Copy-Item -Path (Join-Path $hostAndroidDir "*") -Destination $sandboxAndroidDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path $hostAndroidDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($needLink) {
+        cmd /c mklink /J "`"$hostAndroidDir`"" "`"$sandboxAndroidDir`"" 2>$null | Out-Null
+        if (-not (Test-Path -LiteralPath $hostAndroidDir)) {
+            New-Item -ItemType Directory -Path $hostAndroidDir -Force | Out-Null
+            Copy-Item -Path (Join-Path $sandboxAndroidDir "adbkey*") -Destination $hostAndroidDir -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# ==============================================================================
+# 下載、解壓與安裝共用引擎
+# ==============================================================================
+
 function Get-CachedPackage {
     param(
         [string]$RootDir,
@@ -352,7 +397,7 @@ function Complete-ToolInstall {
         [string]$Version
     )
     $targetDir = Join-Path $RootDir "apps\$DirName"
-    Set-Content -Path (Join-Path $targetDir "version.txt") -Value $Version -Encoding ASCII
+    Set-Content -Path (Join-Path $targetDir "version.txt") -Value $Version -Encoding UTF8
 
     # 自動將對應工具在 state.json 標記為啟用
     $toolsCfg = Get-ToolsConfig -RootDir $RootDir
@@ -366,32 +411,93 @@ function Complete-ToolInstall {
     Write-Status -Level "OK" -Message "$DirName ($Version) 安裝完成！"
 }
 
-# 保留供個別安裝腳本（如 android.ps1 需要確保 jdk17 就緒）內部呼叫
-function Confirm-ToolReady {
+function Install-ZipSingleBinary {
+    param(
+        [string]$RootDir,
+        [hashtable]$Meta,
+        [string]$ZipPath,
+        [string]$ExeFilter,
+        [string]$TargetExeName = "",
+        [string]$Version
+    )
+    $targetDir = Join-Path $RootDir "apps\$($Meta.Dir)"
+    $tmpDir    = Join-Path $RootDir "apps\_cache\tmp_$($Meta.Dir)_$(Get-Random)"
+
+    try {
+        Expand-Archive -Path $ZipPath -DestinationPath $tmpDir -Force
+        $exeItems = @(Get-ChildItem -Path $tmpDir -Filter $ExeFilter -Recurse)
+        if ($exeItems.Count -eq 0) {
+            throw "在壓縮檔中找不到符合 [$ExeFilter] 的執行檔"
+        }
+
+        Clear-ToolDirectory -TargetDir $targetDir
+        New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+
+        if (-not [string]::IsNullOrWhiteSpace($TargetExeName)) {
+            $destExe = Join-Path $targetDir $TargetExeName
+            Move-Item -Path $exeItems[0].FullName -Destination $destExe -Force
+            Unblock-File -Path $destExe -ErrorAction SilentlyContinue
+        } else {
+            foreach ($item in $exeItems) {
+                $destExe = Join-Path $targetDir $item.Name
+                Move-Item -Path $item.FullName -Destination $destExe -Force
+                Unblock-File -Path $destExe -ErrorAction SilentlyContinue
+            }
+        }
+    } finally {
+        if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    Complete-ToolInstall -RootDir $RootDir -DirName $Meta.Dir -Version $Version
+}
+
+function Install-ZipInnerDir {
+    param(
+        [string]$RootDir,
+        [hashtable]$Meta,
+        [string]$ZipPath,
+        [string]$DirFilter = "*",
+        [string]$Version
+    )
+    $targetDir = Join-Path $RootDir "apps\$($Meta.Dir)"
+    $tmpDir    = Join-Path $RootDir "apps\_cache\tmp_$($Meta.Dir)_$(Get-Random)"
+
+    try {
+        Expand-Archive -Path $ZipPath -DestinationPath $tmpDir -Force
+        $innerDir = Get-ChildItem -Path $tmpDir -Directory -Filter $DirFilter | Select-Object -First 1
+        if (-not $innerDir) {
+            throw "在壓縮檔中找不到符合 [$DirFilter] 的內層目錄"
+        }
+
+        Clear-ToolDirectory -TargetDir $targetDir
+        Move-Item -Path $innerDir.FullName -Destination $targetDir -Force
+    } finally {
+        if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    Complete-ToolInstall -RootDir $RootDir -DirName $Meta.Dir -Version $Version
+}
+
+function Invoke-ToolInstaller {
     param(
         [string]$RootDir,
         [string]$ToolKey,
-        [hashtable]$ToolMeta
+        [ValidateSet("query", "install")]
+        [string]$Mode = "install"
     )
-    if (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey) {
-        return $true
-    }
-
-    Write-Status -Level "WARN" -Message "相依套件 $($ToolMeta.Name) 尚未安裝，正在自動補齊..."
-    $scriptName = if ($ToolMeta.Installer) { $ToolMeta.Installer } else { $ToolKey }
+    $meta       = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
+    $scriptName = if ($meta.Installer) { $meta.Installer } else { $ToolKey }
     $memFunc    = "Invoke-Installer_$scriptName"
-    $installer  = Join-Path $RootDir "_src\app_$scriptName.ps1"
 
     if (Get-Command $memFunc -ErrorAction SilentlyContinue) {
-        & $memFunc -RootDir $RootDir -ToolKey $ToolKey -Mode "install"
-        return (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey)
-    } elseif (Test-Path $installer) {
-        & $installer -RootDir $RootDir -ToolKey $ToolKey -Mode "install"
-        return (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey)
-    } else {
-        Write-Status -Level "ERR" -Message "找不到安裝腳本或內建模組: $scriptName"
-        return $false
+        return (& $memFunc -RootDir $RootDir -ToolKey $ToolKey -Mode $Mode)
     }
+
+    $installer = Join-Path $RootDir "_src\app_$scriptName.ps1"
+    if (-not (Test-Path $installer)) {
+        throw "尚未實作安裝模組: app_$scriptName.ps1"
+    }
+    return (& $installer -RootDir $RootDir -ToolKey $ToolKey -Mode $Mode)
 }
 
 # ==============================================================================
@@ -411,11 +517,10 @@ function Mount-PortableProfile {
     $wsDir      = Join-Path $RootDir "workspace"
     $dataDir    = Join-Path $RootDir "data"
 
-    # 1. 檢查核心必要工具是否已安裝且已啟用（例如進入 VS Code 必須有 vscode；Android 必須有 android 與 jdk17）
     $missingRequired = @()
     foreach ($reqKey in $RequiredTools) {
         if (-not (Test-ToolEnabled -RootDir $RootDir -ToolKey $reqKey -StateCache $stateCache)) {
-            $reqName = if ($toolsCfg.ContainsKey($reqKey)) { $toolsCfg[$reqKey].Name } else { $reqKey }
+            $reqName    = if ($toolsCfg.ContainsKey($reqKey)) { $toolsCfg[$reqKey].Name } else { $reqKey }
             $statusHint = if (Test-ToolInstalled -RootDir $RootDir -ToolKey $reqKey) { "已停用" } else { "未安裝" }
             $missingRequired += "$reqName ($statusHint)"
         }
@@ -430,7 +535,6 @@ function Mount-PortableProfile {
     $mountedTools = @()
     $hasAgent     = $false
 
-    # 2. 僅掛載「已安裝 且 已啟用」的工具，靜默跳過未安裝或停用項目
     foreach ($key in $ToolKeys) {
         if (-not $toolsCfg.ContainsKey($key)) { continue }
         if (-not (Test-ToolEnabled -RootDir $RootDir -ToolKey $key -StateCache $stateCache)) {
@@ -469,7 +573,6 @@ function Mount-PortableProfile {
         $env:PATH = ($addedPaths -join ";") + ";" + $env:PATH
     }
 
-    # 3. 若本次有掛載任何 AI Agent，自動注入 data\agent.env 內的共用 API 金鑰
     if ($hasAgent) {
         Import-AgentEnvFile -RootDir $RootDir
     }
@@ -482,8 +585,9 @@ function Test-PortableEnvironment {
         [string]$RootDir,
         [string[]]$MountedToolKeys
     )
+    Clear-Host
     $div = Get-LineDivider
-    Write-Host "`n$div" -ForegroundColor DarkCyan
+    Write-Host $div -ForegroundColor DarkCyan
     Write-Host " 環境自我檢測報告（僅檢測已啟用掛載項目）" -ForegroundColor Cyan
     Write-Host $div -ForegroundColor DarkCyan
 
@@ -548,4 +652,33 @@ function Get-GitHubLatestTag {
     throw "無法從 GitHub 取得 $Repo 最新版本資訊"
 }
 
-Export-ModuleMember -Function Restore-BaseEnvironment, Get-AppConfig, Get-AppVersion, Get-ToolsConfig, Get-ToolMeta, Get-ToolState, Save-ToolState, Set-ToolState, Test-ToolInstalled, Test-ToolEnabled, Get-ToolDependents, Set-SandboxEnvironment, Initialize-PortableDirs, Import-AgentEnvFile, Get-UvPythonExe, Initialize-VSCodeConfig, Get-CachedPackage, Clear-ToolDirectory, Get-7ZipPath, Complete-ToolInstall, Confirm-ToolReady, Mount-PortableProfile, Test-PortableEnvironment, Get-GitHubLatestTag
+function Get-ToolFilterDefinitions {
+    param([string]$RootDir = $env:PORTABLE_DEV_ROOT)
+    $appCfg   = Get-AppConfig -RootDir $RootDir
+    $toolsCfg = $appCfg.Tools
+    $catMeta  = if ($appCfg.Categories) { $appCfg.Categories } else { @{} }
+
+    $filters = @(
+        @{ Key = "ALL";       Label = "全部顯示"; FilterScript = { param($r) $true } }
+        @{ Key = "INSTALLED"; Label = "僅已安裝"; FilterScript = { param($r) $r.IsInstalled } }
+    )
+
+    $usedCats = @($toolsCfg.Values | ForEach-Object { $_.Category } | Where-Object { $_ } | Select-Object -Unique)
+    $sortedCats = $usedCats | Sort-Object {
+        if ($catMeta.ContainsKey($_) -and $catMeta[$_].Order) { $catMeta[$_].Order } else { 999 }
+    }, { $_ }
+
+    foreach ($cat in $sortedCats) {
+        $label  = if ($catMeta.ContainsKey($cat) -and $catMeta[$cat].Label) { $catMeta[$cat].Label } else { "僅 $cat" }
+        $catVal = $cat
+        $filters += @{
+            Key          = "CAT_$catVal"
+            Label        = $label
+            FilterScript = { param($r) $r.Category -eq $catVal }.GetNewClosure()
+        }
+    }
+
+    return $filters
+}
+
+Export-ModuleMember -Function Restore-BaseEnvironment, Get-SystemArch, Get-AppConfig, Get-AppVersion, Get-ToolsConfig, Get-ToolMeta, Get-ToolState, Save-ToolState, Set-ToolState, Test-ToolInstalled, Test-ToolEnabled, Get-ToolDependents, Set-SandboxEnvironment, Initialize-PortableDirs, Import-AgentEnvFile, Get-UvPythonExe, Initialize-VSCodeConfig, Sync-AndroidUserHome, Get-CachedPackage, Clear-ToolDirectory, Get-7ZipPath, Complete-ToolInstall, Install-ZipSingleBinary, Install-ZipInnerDir, Invoke-ToolInstaller, Mount-PortableProfile, Test-PortableEnvironment, Get-GitHubLatestTag, Get-ToolFilterDefinitions

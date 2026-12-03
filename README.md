@@ -1,6 +1,8 @@
 # PortableDEV — 可攜式開發環境啟動器
 
-**PortableDEV** 是專為 Windows 設計的輕量、免安裝、沙盒隔離式開發環境整合工具。無需系統管理員權限，也不會寫入系統環境變數或登錄檔；只需將資料夾放入隨身碟或雲端硬碟，就能在任意 Windows 電腦上隨插即用。系統採用按需裝配與狀態驅動的環境注入設計，啟動終端機或編輯器時不會進行任何非預期下載，唯有在「工具管理中心」已安裝且設為「啟用」的工具才會動態掛載至當前工作階段，確保啟動速度並維持環境變數乾淨無衝突。
+**PortableDEV** 是專為 Windows 設計的輕量、免安裝、沙盒隔離式開發環境整合工具。無需系統管理員權限，也不會寫入系統環境變數或登錄檔；只需將資料夾放入隨身碟或雲端硬碟，就能在任意 Windows 電腦上隨插即用。
+
+系統採用按需裝配與狀態驅動的環境注入設計，啟動終端機或編輯器時不會進行任何非預期下載，唯有在「工具管理中心」已安裝且設為「啟用」的工具才會動態掛載至當前工作階段，確保啟動速度並維持環境變數乾淨無衝突。同時內建自動更新檢查機制，當 GitHub Releases 發布新版本時可一鍵下載並提示切換。
 
 ## 🎯 開發動機與應用場景
 
@@ -19,11 +21,11 @@
 | **Runtime** | **OpenJDK 25** | [Eclipse Adoptium](https://adoptium.net/) | 最新版 Java 開發套件；作為**開發環境（VS Code / CMD / PowerShell）**的預設 `JAVA_HOME`，供日常編譯與語言伺服器使用。 |
 | **Runtime** | **uv** | [astral-sh/uv](https://github.com/astral-sh/uv) | Rust 編寫的高速 Python 版本與套件管理器；自動將受管 Python 與虛擬環境快取隔離於 `data\.uv` 目錄中。 |
 | **Runtime** | **Node.js LTS** | [Node.js](https://nodejs.org/) | 長期支援版 JavaScript 執行環境；將全域套件（`npm -g`）與快取路徑導向 `data\.npm-global`，支援各類前端工具運作。 |
-| **Editor** | **Android CLI** | [Android Developers](https://developer.android.com/) | Android 官方命令列工具組；安裝時自動簽署授權並預裝 `platform-tools`（內含 `adb` 與 `fastboot`），免裝 Android Studio 即可連接裝置除錯。 |
+| **Editor** | **Android CLI** | [Android Developers](https://developer.android.com/) | Android 官方命令列工具組；自動解析官方倉庫版本並預裝 `platform-tools`（內含 `adb` 與 `fastboot`），免裝 Android Studio 即可連接裝置除錯。 |
 | **Editor** | **VS Code** | [Visual Studio Code](https://code.visualstudio.com/) | 輕量級跨平台程式碼編輯器；自動啟用可攜模式（`VSCODE_PORTABLE`），預裝繁體中文語系與 Python 擴充套件，並於啟動時動態同步沙盒內的 JDK 與 Python 路徑。 |
 | **Agent** | **Antigravity CLI** | [Antigravity](https://antigravity.google/) | AI 輔助開發與自動化命令列工具；認證與設定檔隔離儲存於 `data\agy-home` 目錄內，可隨時切換啟用狀態。 |
-| **Agent** | **OpenAI Codex CLI** | [openai/codex](https://github.com/openai/codex) | OpenAI 官方終端機 AI 程式設計代理（原生二進位執行檔）；設定與登入憑證自動隔離於 `data\.codex` 目錄中。 |
-| **Agent** | **OpenCode** | [anomalyco/opencode](https://github.com/anomalyco/opencode) | 開源終端機 AI 程式設計代理；設定自動隔離於 `data\.config\opencode`，支援多模型供應商切換。 |
+| **Agent** | **OpenAI Codex CLI** | [openai/codex](https://github.com/openai/codex) | OpenAI 官方終端機 AI 程式設計代理（原生二進位執行檔）；支援 x64 與 ARM64 架構自動偵測與隔離運作。 |
+| **Agent** | **OpenCode** | [anomalyco/opencode](https://github.com/anomalyco/opencode) | 開源終端機 AI 程式設計代理；支援多模型供應商切換，設定自動隔離於沙盒組態目錄中。 |
 
 ### 🔑 AI Agent 共用金鑰隔離機制
 
@@ -33,28 +35,31 @@
 
 ```text
 PortableDEV/
-├── _src/                     # 扁平化原始碼目錄（模組、介面、安裝器與開發腳本）
-│   ├── app_agy.ps1           # Antigravity CLI 安裝與版本查詢模組
-│   ├── app_android.ps1       # Android CLI 安裝與版本查詢模組
-│   ├── app_codex.ps1         # OpenAI Codex CLI 安裝與版本查詢模組
-│   ├── app_git.ps1           # Portable Git 安裝與版本查詢模組
-│   ├── app_jdk.ps1           # Eclipse Adoptium OpenJDK 安裝與版本查詢模組
-│   ├── app_nodejs.ps1        # Node.js LTS 安裝與版本查詢模組
-│   ├── app_opencode.ps1      # OpenCode 安裝與版本查詢模組
-│   ├── app_uv.ps1            # uv 與受管 Python 安裝與版本查詢模組
-│   ├── app_vscode.ps1        # VS Code 可攜版與擴充套件安裝模組
-│   ├── dev_build.ps1         # 單檔封裝（Polyglot .bat）建置工具
-│   ├── dev_code_dump.ps1     # 專案原始碼快照匯出工具
-│   ├── sys_core.psm1         # 核心函式庫（狀態讀寫、快取下載與按需環境掛載）
-│   ├── sys_tools.psd1        # 工具清單、分類、相依性與環境變數設定檔
-│   ├── ui_launcher.ps1       # 主選單與環境掛載進入點
-│   ├── ui_menu.psm1          # 終端機介面元件與互動分頁引擎
-│   └── ui_updater.ps1        # 工具管理中心（安裝、更新、啟用切換、移除）
-├── start.bat                 # 開發模式啟動入口
+├── _src/                        # 扁平化原始碼目錄（模組、無閃爍介面與工具安裝器）
+│   ├── app_agy.ps1              # Antigravity CLI 安裝與版本查詢模組
+│   ├── app_android.ps1          # Android Command-line Tools 與 platform-tools 安裝模組
+│   ├── app_codex.ps1            # OpenAI Codex CLI 安裝與版本查詢模組
+│   ├── app_git.ps1              # Portable Git 安裝與版本查詢模組
+│   ├── app_jdk.ps1              # Eclipse Adoptium OpenJDK 安裝與版本查詢模組
+│   ├── app_nodejs.ps1           # Node.js LTS 安裝與版本查詢模組
+│   ├── app_opencode.ps1         # OpenCode 安裝與版本查詢模組
+│   ├── app_uv.ps1               # uv 與受管 Python 安裝與版本查詢模組
+│   ├── app_vscode.ps1           # VS Code 可攜版與擴充套件安裝模組
+│   ├── sys_core.psm1            # 核心函式庫（環境快照還原、狀態讀寫、快取下載與按需掛載）
+│   ├── sys_tools.psd1           # 工具清單、分類、相依性與環境變數設定檔
+│   ├── sys_updater.ps1          # PortableDEV 自動版本更新檢查與下載模組
+│   ├── ui_core.psm1             # 終端機基礎排版、全形字寬計算、狀態標籤與游標確認元件
+│   ├── ui_cursor_menu.psm1      # 無閃爍單選游標選單引擎
+│   ├── ui_launcher.ps1          # 主選單與環境掛載進入點
+│   ├── ui_multiselect_menu.psm1 # 雙區多選分頁引擎（支援方向鍵、勾選、Tab 跳區與快捷鍵）
+│   └── ui_updater.ps1           # 工具管理中心（秒開列表、30 分鐘版本快取、批次安裝／切換／移除）
+├── CHANGELOG.md                 # 版本更新日誌
+├── README.md                    # 專案說明文件
+├── start.bat                    # 開發模式啟動入口
 │
-├── apps/                     # [執行期自動產生] 各工具解壓縮安裝目錄與快取
-├── data/                     # [執行期自動產生] 沙盒家目錄、state.json 與 agent.env
-└── workspace/                # [執行期自動產生] 預設開發專案工作區
+├── apps/                        # [執行期自動產生] 各工具解壓縮安裝目錄與下載快取 (_cache)
+├── data/                        # [執行期自動產生] 沙盒家目錄、state.json、version_cache.json 與 agent.env
+└── workspace/                   # [執行期自動產生] 預設開發專案工作區
 ```
 
 ## 🚀 快速開始
@@ -63,7 +68,10 @@ PortableDEV/
 
 1. 前往本專案的 [Releases](../../releases) 頁面，下載最新版的 `PortableDEV_x.x.x.bat`。
 2. 將該檔案放入任意空白資料夾中（例如 `D:\PortableDEV\`）。
-3. 雙擊執行 `PortableDEV_x.x.x.bat`，進入 `[U] 工具管理中心` 挑選並安裝所需工具（全新環境可直接按 `I` 一鍵安裝推薦基礎開發套件）。
+3. 雙擊執行 `PortableDEV_x.x.x.bat`，進入 `[U] 工具管理中心`：
+   - 使用方向鍵 `↑` `↓` 移動游標，按 `Space` 或 `Enter` 勾選所需工具，按 `Tab` 跳至底部執行安裝。
+   - 按 `C` 可向官方來源查詢所有工具最新版本（結果自動快取 30 分鐘）；按 `A` 可一鍵更新所有已安裝項目。
+   - 按 `T` 可快速切換工具的「啟用／停用」狀態；按 `Delete` 可徹底移除工具目錄；按 `X` 可清理下載快取與舊版殘留資料夾。
 4. 返回主選單選擇欲啟動的環境項目（`[1]~[4]`）即可秒速進入工作區。
 
 ### 方式二：原始碼執行（推薦開發者）
@@ -117,7 +125,7 @@ cd PortableDEV
 ## 📋 系統需求
 
 * 作業系統：Windows 10 / Windows 11（需要 PowerShell 5.1 與 curl.exe）
-* 架構：x64 / ARM64（部分工具支援雙架構自動偵測）
+* 架構：x64 / ARM64（支援雙架構自動偵測）
 * 權限需求：無需系統管理員權限
 
 ## 🤖 AI 輔助開發聲明

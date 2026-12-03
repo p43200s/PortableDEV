@@ -1,12 +1,11 @@
-﻿param([string]$RootDir, [string]$ToolKey = "git", [string]$Mode = "install")
+﻿param([string]$RootDir = $env:PORTABLE_DEV_ROOT, [string]$ToolKey = "agy", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-if (-not (Get-Module -Name "ui_menu"))  { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
+if (-not (Get-Module -Name "ui_core"))  { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
 if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
-$meta = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
-
-$arch     = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-$platform = if ($arch -eq "ARM64") { "windows_arm64" } else { "windows_amd64" }
+$meta     = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
+$arch     = Get-SystemArch
+$platform = if ($arch -eq "arm64") { "windows_arm64" } else { "windows_amd64" }
 
 $manifest = Invoke-RestMethod "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/$platform.json"
 $ver = $manifest.version

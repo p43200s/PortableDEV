@@ -1,6 +1,14 @@
 ﻿@{
     AppName = "可攜式開發環境啟動器"
-    AppVer  = "0.4.1"
+    AppVer  = "0.4.2"
+
+    # 定義分類顯示名稱與篩選循環順序
+    Categories = @{
+        Core    = @{ Label = "僅核心工具";   Order = 10 }
+        Runtime = @{ Label = "僅執行環境";   Order = 20 }
+        Editor  = @{ Label = "僅編輯器";     Order = 30 }
+        Agent   = @{ Label = "僅 AI Agent";  Order = 40 }
+    }
 
     Tools = @{
         git = @{

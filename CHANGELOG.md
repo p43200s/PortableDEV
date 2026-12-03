@@ -1,5 +1,23 @@
 # 更新日誌
 
+## [0.4.2] - 2026-12-03
+
+### 新增
+
+- **啟動器自動檢查更新與一鍵下載 (`sys_updater.ps1`)**：啟動時自動向 GitHub Releases 檢查最新版本（具備 24 小時檢查冷卻快取與連線逾時保護，避免離線或頻繁開啟時卡頓），發現新版本時可透過游標確認介面直接下載新版 `.bat` 封裝檔並引導切換。
+- **無閃爍游標選單與雙區多選分頁引擎 (`ui_cursor_menu.psm1` / `ui_multiselect_menu.psm1`)**：將原單一 `ui_menu.psm1` 拆分為三大專責模組（`ui_core.psm1`、`ui_cursor_menu.psm1`、`ui_multiselect_menu.psm1`），改用 `[Console]::SetCursorPosition` 局部重繪機制徹底消除畫面閃爍，並支援方向鍵移動、`Space`／`Enter` 勾選、`Tab` 切換底部動作列、數字／快捷鍵直達與 `Confirm-CursorYesNo` 互動確認元件。
+- **工具管理中心線上版本快取機制 (`data\version_cache.json`)**：開啟工具管理中心時優先讀取本地狀態與 30 分鐘有效快取實現「秒開列表」，並提供 `[C]` 鍵手動向官方來源查詢所有工具最新版本。
+
+### 調整
+
+- **Android Command-line Tools 官方 XML 精準解析 (`app_android.ps1`)**：從 Google 官方 `repository2-1.xml` 解析 `<remotePackage path="cmdline-tools;latest">` 區塊取得完整語意化版號與修訂版（例如 `19.0 (13114758)`），自動展開至合規的 `cmdline-tools\latest\` 目錄結構並預裝最新 `platform-tools`（ADB / Fastboot）。
+- **Antigravity CLI 獨立安裝器 (`app_agy.ps1`)**：為 Antigravity CLI 補齊獨立安裝與版本查詢模組，依據處理器架構（`windows_amd64` / `windows_arm64`）從官方更新清單取得最新執行檔並自動解除檔案封鎖（`Unblock-File`）。 
+- **主選單與工具管理中心操作體驗精簡**：主選單移除開發者打包快捷鍵以專注於環境啟動（`[1]`~`[4]`）與管理（`[U]`）；工具管理中心新增 `[X]` 清理下載快取與舊版殘留資料夾（自動保留 `7zr.exe`）、`[T]` 切換啟用／停用與 `[Delete]` 移除工具熱鍵。
+
+### 修復
+
+- **模組相依與環境還原穩定性 (`sys_core.psm1`)**：在模組載入時建立宿主機原始環境變數快照（`Restore-BaseEnvironment`），確保在不同開發模式之間切換掛載時不會殘留前一次的工具路徑或變數污染。
+
 ## [0.4.1] - 2026-12-01
 
 ### 調整

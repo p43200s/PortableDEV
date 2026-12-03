@@ -1,67 +1,80 @@
-﻿param([string]$RootDir, [string]$ToolKey = "git", [string]$Mode = "install")
+﻿param([string]$RootDir = $env:PORTABLE_DEV_ROOT, [string]$ToolKey = "android", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-if (-not (Get-Module -Name "ui_menu"))  { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
+if (-not (Get-Module -Name "ui_core"))  { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
 if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
-$meta = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
-
-$html = (Invoke-WebRequest "https://developer.android.com/studio#command-line-tools-only" -UseBasicParsing).Content
-if ($html -match 'commandlinetools-win-(\d+)_latest\.zip') {
-    $ver = $Matches[1]
-    $url = "https://dl.google.com/android/repository/commandlinetools-win-${ver}_latest.zip"
-} else {
-    throw "無法從 Android 官方網站解析 Command-line Tools 版本"
-}
-
-if ($Mode -eq "query") { return @{ Version = $ver; Url = $url } }
-
-$pkgFile   = Get-CachedPackage -RootDir $RootDir -Url $url -FileName "android-cmdtools-$ver.zip" -DisplayName "$($meta.Name) (Build $ver)"
-$targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
-$tmpDir    = Join-Path $RootDir "apps\_cache\tmp_android"
-
-if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
-Expand-Archive -Path $pkgFile -DestinationPath $tmpDir -Force
-
-# 僅替換 cmdline-tools\latest，完整保留同層級既有的 platform-tools、platforms、build-tools
-$latestDir = Join-Path $targetDir "cmdline-tools\latest"
-Clear-ToolDirectory -TargetDir $latestDir
-New-Item -ItemType Directory -Path (Split-Path -Parent $latestDir) -Force | Out-Null
-Move-Item -Path (Join-Path $tmpDir "cmdline-tools") -Destination $latestDir
-Remove-Item $tmpDir -Recurse -Force
-
-# 自動在解壓縮目錄中尋找新版 Android CLI (android.exe 或 android.bat)
-$androidCliItem = Get-ChildItem -Path $latestDir -Include "android.exe", "android.bat" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $androidCliItem) {
-    throw "在解壓縮目錄中找不到新版 Android CLI ($latestDir)"
-}
-$androidCli = $androidCliItem.FullName
-
-$jdk17Meta = Get-ToolMeta -RootDir $RootDir -ToolKey "jdk17"
-if (-not (Confirm-ToolReady -RootDir $RootDir -ToolKey "jdk17" -ToolMeta $jdk17Meta)) {
-    throw "Android CLI 依賴 OpenJDK 17，但自動安裝失敗。"
-}
-
-Set-SandboxEnvironment -RootDir $RootDir
-$env:ANDROID_HOME      = $targetDir
-$env:ANDROID_USER_HOME = Join-Path $RootDir "data\.android"
-$jdk17Dir              = Join-Path $RootDir "apps\$($jdk17Meta.Dir)"
-$env:JAVA_HOME         = $jdk17Dir
-$env:PATH              = "$(Join-Path $jdk17Dir 'bin');$env:PATH"
-
-Write-Status -Level "INFO" -Message "正在透過新版 Android CLI 安裝/更新 platform-tools (ADB / Fastboot)..."
-
-$prevErrPref = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
+$meta    = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
+$repoUrl = "https://dl.google.com/android/repository/repository2-1.xml"
 
 try {
-    # 使用新版 android CLI 安裝 platform-tools（自動傳入 y 確認授權提示）
-    "y" | & $androidCli sdk install platform-tools
-    if ($LASTEXITCODE -ne 0) {
-        throw "platform-tools 安裝失敗 (結束代碼: $LASTEXITCODE)"
-    }
-} finally {
-    $ErrorActionPreference = $prevErrPref
+    $xmlText = Invoke-RestMethod -Uri $repoUrl -UseBasicParsing
+} catch {
+    throw "無法連線至 Google Android 官方倉庫: $($_.Exception.Message)"
 }
 
-Complete-ToolInstall -RootDir $RootDir -DirName $meta.Dir -Version $ver
-Write-Status -Level "TIP" -Message "已內建 platform-tools，進入環境後可直接使用 android、adb 與 fastboot！"
+$pkgPattern = '(?s)<remotePackage path="cmdline-tools;latest">.*?<revision>\s*<major>(\d+)</major>\s*<minor>(\d+)</minor>\s*<micro>(\d+)</micro>.*?(commandlinetools-win-(\d+)_latest\.zip)'
+$m = [regex]::Match($xmlText, $pkgPattern)
+
+if (-not $m.Success) {
+    $fallbackMatches = [regex]::Matches($xmlText, 'commandlinetools-win-(\d+)_latest\.zip')
+    if ($fallbackMatches.Count -eq 0) {
+        throw "無法從 Android 官方倉庫 XML 解析 Command-line Tools 版本"
+    }
+    $latestMatch = $fallbackMatches | Sort-Object { [int]$_.Groups[1].Value } -Descending | Select-Object -First 1
+    $zipName     = $latestMatch.Value
+    $buildNum    = $latestMatch.Groups[1].Value
+    $version     = "build-$buildNum"
+} else {
+    $verSem   = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
+    $zipName  = $m.Groups[4].Value
+    $buildNum = $m.Groups[5].Value
+    $version  = "$verSem ($buildNum)"
+}
+
+$downloadUrl = "https://dl.google.com/android/repository/$zipName"
+if ($Mode -eq "query") { return @{ Version = $version; Url = $downloadUrl } }
+
+$targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
+$verFile   = Join-Path $targetDir "version.txt"
+if ((Test-Path $verFile) -and ((Get-Content $verFile -First 1).Trim() -eq $version)) {
+    Write-Status -Level "SKIP" -Message "$($meta.Name) 已是最新版本 ($version)，跳過下載。"
+    return
+}
+
+$sevenZip    = Get-7ZipPath -RootDir $RootDir
+$zipPath     = Get-CachedPackage -RootDir $RootDir -Url $downloadUrl -FileName "android-cmdline-$buildNum.zip" -DisplayName "$($meta.Name) $version"
+$tempExtract = Join-Path $RootDir "apps\_cache\tmp_android_$(Get-Random)"
+
+try {
+    Write-Status -Level "INFO" -Message "正在解壓縮 $($meta.Name) $version..."
+    & $sevenZip x $zipPath "-o$tempExtract" -y | Out-Null
+
+    Clear-ToolDirectory -TargetDir $targetDir
+    $cmdlineLatestDir = Join-Path $targetDir "cmdline-tools\latest"
+    New-Item -ItemType Directory -Path $cmdlineLatestDir -Force | Out-Null
+
+    $extractedInner = Join-Path $tempExtract "cmdline-tools"
+    if (Test-Path $extractedInner) {
+        Get-ChildItem -LiteralPath $extractedInner -Force | Move-Item -Destination $cmdlineLatestDir -Force
+    } else {
+        Get-ChildItem -LiteralPath $tempExtract -Force | Move-Item -Destination $cmdlineLatestDir -Force
+    }
+} finally {
+    if (Test-Path $tempExtract) { Remove-Item -LiteralPath $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+$sdkManagerBat = Join-Path $targetDir "cmdline-tools\latest\bin\sdkmanager.bat"
+if (Test-Path $sdkManagerBat) {
+    $jdk17Dir = Join-Path $RootDir "apps\OpenJDK17"
+    if (Test-Path $jdk17Dir) {
+        $env:JAVA_HOME = $jdk17Dir
+        $env:Path      = "$jdk17Dir\bin;$env:Path"
+    }
+    $env:ANDROID_HOME     = $targetDir
+    $env:ANDROID_SDK_ROOT = $targetDir
+
+    Write-Status -Level "INFO" -Message "正在透過 sdkmanager 安裝最新 platform-tools (ADB / Fastboot)..."
+    ("y`r`n" * 10) | & $sdkManagerBat "--sdk_root=$targetDir" "platform-tools" | Out-Null
+}
+
+Complete-ToolInstall -RootDir $RootDir -DirName $meta.Dir -Version $version

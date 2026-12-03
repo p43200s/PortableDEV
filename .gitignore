@@ -4,7 +4,8 @@
 /workspace/
 
 # 開發輔助匯出檔
-code_dump.txt
+PortableDEV_*.txt
+PortableDEV_*.bat
 
 # Windows 與編輯器系統暫存檔
 Thumbs.db

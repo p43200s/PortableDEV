@@ -1,12 +1,11 @@
-﻿param([string]$RootDir, [string]$ToolKey = "git", [string]$Mode = "install")
+﻿param([string]$RootDir = $env:PORTABLE_DEV_ROOT, [string]$ToolKey = "uv", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-if (-not (Get-Module -Name "ui_menu"))  { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
+if (-not (Get-Module -Name "ui_core"))  { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
 if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
-$meta = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
-
-$arch      = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-$assetName = if ($arch -eq "ARM64") { "uv-aarch64-pc-windows-msvc.zip" } else { "uv-x86_64-pc-windows-msvc.zip" }
+$meta      = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
+$arch      = Get-SystemArch
+$assetName = if ($arch -eq "arm64") { "uv-aarch64-pc-windows-msvc.zip" } else { "uv-x86_64-pc-windows-msvc.zip" }
 
 $tag = Get-GitHubLatestTag -Repo "astral-sh/uv"
 $ver = $tag.TrimStart('v')
@@ -16,16 +15,8 @@ if ($Mode -eq "query") { return @{ Version = $ver; Url = $url } }
 
 $pkgFile   = Get-CachedPackage -RootDir $RootDir -Url $url -FileName "uv-$ver-$arch.zip" -DisplayName "$($meta.Name) $ver"
 $targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
-$tmpDir    = Join-Path $RootDir "apps\_cache\tmp_uv"
 
-if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
-Expand-Archive -Path $pkgFile -DestinationPath $tmpDir -Force
-
-Clear-ToolDirectory -TargetDir $targetDir
-New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-
-Get-ChildItem -Path $tmpDir -Filter "*.exe" -Recurse | Move-Item -Destination $targetDir -Force
-Remove-Item $tmpDir -Recurse -Force
+Install-ZipSingleBinary -RootDir $RootDir -Meta $meta -ZipPath $pkgFile -ExeFilter "*.exe" -Version $ver
 
 Set-SandboxEnvironment -RootDir $RootDir
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $RootDir "data\.uv\python"
@@ -50,5 +41,3 @@ try {
 } finally {
     $ErrorActionPreference = $prevErrPref
 }
-
-Complete-ToolInstall -RootDir $RootDir -DirName $meta.Dir -Version $ver

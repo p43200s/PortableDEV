@@ -1,20 +1,114 @@
-﻿$ErrorActionPreference = "Stop"
+﻿# ==============================================================================
+# ui_updater.ps1 - 工具管理中心（秒開列表 + 手動版本檢查快取 + 多選互動引擎）
+# ==============================================================================
+
+$ErrorActionPreference = "Stop"
 $RootDir = if ($env:PORTABLE_DEV_ROOT) { $env:PORTABLE_DEV_ROOT } else { Split-Path -Parent $PSScriptRoot }
 
-if (-not (Get-Module -Name "ui_menu"))   { Import-Module (Join-Path $PSScriptRoot "ui_menu.psm1") -Global }
-if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
+# <DEV_ONLY_START>
+if (-not (Get-Module -Name "ui_core"))             { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
+if (-not (Get-Module -Name "ui_multiselect_menu")) { Import-Module (Join-Path $PSScriptRoot "ui_multiselect_menu.psm1") -Global }
+if (-not (Get-Module -Name "sys_core"))            { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
+# <DEV_ONLY_END>
 
 Initialize-PortableDirs -RootDir $RootDir
 
 $toolsCfg    = Get-ToolsConfig -RootDir $RootDir
 $orderedKeys = @($toolsCfg.Keys | Sort-Object { if ($toolsCfg[$_].Order) { $toolsCfg[$_].Order } else { 999 } })
 
-function Invoke-PortableCleanup {
-    $div = Get-LineDivider
+# ==============================================================================
+# 線上版本快取管理 (data\version_cache.json，30 分鐘內有效)
+# ==============================================================================
+
+function Get-VersionCache {
+    param([string]$RootDir)
+    $cacheFile = Join-Path $RootDir "data\version_cache.json"
+    $result    = @{}
+    if (Test-Path $cacheFile) {
+        try {
+            $obj = Get-Content -LiteralPath $cacheFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($obj) {
+                foreach ($prop in $obj.PSObject.Properties) {
+                    $val = $prop.Value
+                    if ($val.Version -and $val.CheckedAt) {
+                        $elapsed = ((Get-Date) - [DateTime]::Parse($val.CheckedAt)).TotalMinutes
+                        if ($elapsed -lt 30) {
+                            $result[$prop.Name] = [string]$val.Version
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+    return $result
+}
+
+function Save-VersionCache {
+    param(
+        [string]$RootDir,
+        [hashtable]$VersionMap
+    )
+    $dataDir = Join-Path $RootDir "data"
+    if (-not (Test-Path $dataDir)) { New-Item -ItemType Directory -Path $dataDir -Force | Out-Null }
+    $cacheFile = Join-Path $dataDir "version_cache.json"
+    $nowStr    = (Get-Date).ToString("o")
+    $ordered   = [ordered]@{}
+    foreach ($k in ($VersionMap.Keys | Sort-Object)) {
+        $ver = $VersionMap[$k]
+        if (-not [string]::IsNullOrWhiteSpace($ver) -and $ver -notin @("查詢失敗", "API達上限", "待實作")) {
+            $ordered[$k] = [PSCustomObject]@{
+                Version   = $ver
+                CheckedAt = $nowStr
+            }
+        }
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($cacheFile, ([PSCustomObject]$ordered | ConvertTo-Json -Depth 3), $utf8NoBom)
+}
+
+function Invoke-QuerySingleToolVersion {
+    param([string]$ToolKey)
+    try {
+        $info = Invoke-ToolInstaller -RootDir $RootDir -ToolKey $ToolKey -Mode "query"
+        if ($info -is [string] -and -not [string]::IsNullOrWhiteSpace($info)) {
+            return $info.Trim()
+        }
+        if ($info -and $info.Version) {
+            return [string]$info.Version
+        }
+        return "查詢失敗"
+    } catch {
+        $msg = $_.Exception.Message
+        if ($msg -match "尚未實作安裝模組") { return "待實作" }
+        if ($msg -match "403|rate limit")    { return "API達上限" }
+        return "查詢失敗"
+    }
+}
+
+function Invoke-QueryAllToolsVersion {
+    param([hashtable]$CacheMap)
     Write-Host ""
-    Write-Host $div -ForegroundColor DarkCyan
-    Write-Host " 清理暫存與舊版殘留資料夾（自動保留 7zr.exe）" -ForegroundColor Cyan
-    Write-Host $div -ForegroundColor DarkCyan
+    Write-Status -Level "INFO" -Message "正在向官方來源查詢所有工具最新版本..."
+    foreach ($key in $orderedKeys) {
+        $meta = $toolsCfg[$key]
+        Write-Host ("  - 查詢 {0}..." -f $meta.Name) -NoNewline -ForegroundColor DarkGray
+        $ver = Invoke-QuerySingleToolVersion -ToolKey $key
+        $CacheMap[$key] = $ver
+        $color = if ($ver -in @("查詢失敗", "API達上限", "待實作")) { "Red" } else { "Cyan" }
+        Write-Host " $ver" -ForegroundColor $color
+    }
+    Save-VersionCache -RootDir $RootDir -VersionMap $CacheMap
+    Write-Status -Level "OK" -Message "版本檢查完成（結果已快取 30 分鐘）。"
+    Start-Sleep -Milliseconds 700
+}
+
+# ==============================================================================
+# 清理快取與舊版殘留目錄
+# ==============================================================================
+
+function Invoke-PortableCleanup {
+    Clear-Host
+    Show-Header -Subtitle "清理暫存與舊版殘留資料夾" -RootDir $RootDir
 
     $cacheDir = Join-Path $RootDir "apps\_cache"
     $cacheSizeMB = 0
@@ -22,17 +116,18 @@ function Invoke-PortableCleanup {
     if (Test-Path $cacheDir) {
         $cleanableCacheItems = @(Get-ChildItem -Path $cacheDir -Force -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -ne "7zr.exe" })
-        $cacheFiles = @($cleanableCacheItems | Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue)
+        $cacheFiles  = @($cleanableCacheItems | Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue)
         $directFiles = @($cleanableCacheItems | Where-Object { -not $_.PSIsContainer })
-        $allFiles = $cacheFiles + $directFiles
+        $allFiles    = $cacheFiles + $directFiles
         if ($allFiles.Count -gt 0) {
             $cacheSizeMB = [Math]::Round(($allFiles | Measure-Object -Property Length -Sum).Sum / 1MB, 2)
         }
     }
-    Write-Status -Level "INFO" -Message "快取目錄 (apps\_cache) 可清理空間約 $cacheSizeMB MB（7zr.exe 將保留）"
+    Write-Host ""
+    Write-Status -Level "INFO" -Message "快取目錄 (apps\_cache) 可清理空間約 $cacheSizeMB MB（7zr.exe 將自動保留）"
 
-    $appsDir = Join-Path $RootDir "apps"
-    $validDirs = @("_cache") + ($orderedKeys | ForEach-Object { $toolsCfg[$_].Dir })
+    $appsDir      = Join-Path $RootDir "apps"
+    $validDirs    = @("_cache") + ($orderedKeys | ForEach-Object { $toolsCfg[$_].Dir })
     $obsoleteDirs = @()
     if (Test-Path $appsDir) {
         $obsoleteDirs = @(Get-ChildItem -Path $appsDir -Directory -ErrorAction SilentlyContinue |
@@ -52,13 +147,12 @@ function Invoke-PortableCleanup {
         return
     }
 
-    Write-Host ""
-    $confirm = (Read-Host "確定要清理快取並移除上述舊版資料夾嗎？(Y/N)").Trim()
-    if ($confirm -ine "Y") {
+    if (-not (Confirm-CursorYesNo -Prompt "確定要清理快取並移除上述舊版資料夾嗎？" -DefaultYes $false)) {
         Write-Status -Level "WARN" -Message "已取消清理動作。"
         return
     }
 
+    Write-Host ""
     if ($cleanableCacheItems.Count -gt 0) {
         $cleanableCacheItems | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         Write-Status -Level "OK" -Message "已清理 apps\_cache 暫存檔（已保留 7zr.exe）。"
@@ -68,51 +162,38 @@ function Invoke-PortableCleanup {
         Clear-ToolDirectory -TargetDir $od.FullName
         Write-Status -Level "OK" -Message "已移除舊版資料夾: $($od.Name)"
     }
-
-    Write-Host $div -ForegroundColor DarkCyan
 }
 
-function Parse-IdList {
-    param(
-        [string]$RawText,
-        [int]$MaxId
-    )
-    $ids = @()
-    foreach ($token in ($RawText -split '[,\s]+')) {
-        if ($token -match '^\d+$') {
-            $num = [int]$token
-            if ($num -ge 1 -and $num -le $MaxId -and ($ids -notcontains $num)) {
-                $ids += $num
-            }
-        }
-    }
-    return $ids
-}
+# ==============================================================================
+# 批次安裝 / 切換啟用 / 移除邏輯
+# ==============================================================================
 
 function Invoke-ToolInstallBatch {
-    param([array]$TargetRecords)
+    param(
+        [array]$TargetRecords,
+        [hashtable]$VersionCache
+    )
     if (-not $TargetRecords -or $TargetRecords.Count -eq 0) { return }
+
+    Clear-Host
+    Show-Header -Subtitle "安裝／更新可攜式工具" -RootDir $RootDir
 
     foreach ($t in $TargetRecords) {
         Write-Host ""
         Write-Status -Level "STEP" -Message "正在處理: $($t.Name)"
         try {
-            $meta       = $toolsCfg[$t.Key]
-            $scriptName = if ($meta.Installer) { $meta.Installer } else { $t.Key }
-            $memFunc    = "Invoke-Installer_$scriptName"
-            if (Get-Command $memFunc -ErrorAction SilentlyContinue) {
-                & $memFunc -RootDir $RootDir -ToolKey $t.Key -Mode "install"
-            } else {
-                $installer = Join-Path $RootDir "_src\app_$scriptName.ps1"
-                if (-not (Test-Path $installer)) {
-                    throw "尚未實作安裝模組: $scriptName.ps1"
-                }
-                & $installer -RootDir $RootDir -ToolKey $t.Key -Mode "install"
+            $meta = $toolsCfg[$t.Key]
+            Invoke-ToolInstaller -RootDir $RootDir -ToolKey $t.Key -Mode "install" | Out-Null
+
+            $verFile = Join-Path $RootDir "apps\$($meta.Dir)\version.txt"
+            if (Test-Path $verFile) {
+                $VersionCache[$t.Key] = (Get-Content $verFile -First 1).Trim()
             }
         } catch {
             Write-Status -Level "ERR" -Message "$($t.Name) 處理失敗: $($_.Exception.Message)"
         }
     }
+    Save-VersionCache -RootDir $RootDir -VersionMap $VersionCache
     Write-Host ""
     Write-Status -Level "OK" -Message "安裝／更新作業結束！"
     Wait-UserPause
@@ -122,16 +203,18 @@ function Invoke-ToolToggleBatch {
     param([array]$TargetRecords)
     if (-not $TargetRecords -or $TargetRecords.Count -eq 0) { return }
 
+    Clear-Host
+    Show-Header -Subtitle "切換工具啟用狀態" -RootDir $RootDir
     Write-Host ""
+
     foreach ($t in $TargetRecords) {
         if (-not $t.IsInstalled) {
-            Write-Status -Level "WARN" -Message "$($t.Name) 尚未安裝，無法切換啟用狀態（請直接輸入編號 $($t.ID) 進行安裝）。"
+            Write-Status -Level "WARN" -Message "$($t.Name) 尚未安裝，無法切換啟用狀態（請先勾選並安裝）。"
             continue
         }
 
         $nextState = -not $t.IsEnabled
         if (-not $nextState) {
-            # 準備停用：檢查是否有其他啟用中的工具依賴此工具
             $activeDeps = @(Get-ToolDependents -RootDir $RootDir -TargetToolKey $t.Key -OnlyActive)
             if ($activeDeps.Count -gt 0) {
                 $depNames = ($activeDeps | ForEach-Object { $toolsCfg[$_].Name }) -join "、"
@@ -140,7 +223,6 @@ function Invoke-ToolToggleBatch {
             Set-ToolState -RootDir $RootDir -ToolKey $t.Key -Enabled $false
             Write-Status -Level "OK" -Message "已停用: $($t.Name)"
         } else {
-            # 準備啟用：若依賴的工具已安裝但被停用，順便自動啟用
             $meta = $toolsCfg[$t.Key]
             if ($meta.DependsOn) {
                 foreach ($depKey in $meta.DependsOn) {
@@ -163,6 +245,9 @@ function Invoke-ToolRemoveBatch {
     param([array]$TargetRecords)
     if (-not $TargetRecords -or $TargetRecords.Count -eq 0) { return }
 
+    Clear-Host
+    Show-Header -Subtitle "移除可攜式工具" -RootDir $RootDir
+
     $installedTargets = @($TargetRecords | Where-Object { $_.IsInstalled })
     if ($installedTargets.Count -eq 0) {
         Write-Host ""
@@ -182,13 +267,13 @@ function Invoke-ToolRemoveBatch {
     }
 
     $names = ($installedTargets | ForEach-Object { $_.Name }) -join "、"
-    $confirm = (Read-Host "確定要徹底移除 [$names] 的程式目錄嗎？(Y/N)").Trim()
-    if ($confirm -ine "Y") {
+    if (-not (Confirm-CursorYesNo -Prompt "確定要徹底移除 [$names] 的程式目錄嗎？" -DefaultYes $false)) {
         Write-Status -Level "WARN" -Message "已取消移除動作。"
         Wait-UserPause
         return
     }
 
+    Write-Host ""
     $stateMap = Get-ToolState -RootDir $RootDir
     foreach ($t in $installedTargets) {
         try {
@@ -207,256 +292,240 @@ function Invoke-ToolRemoveBatch {
     Wait-UserPause
 }
 
-$filterModes = @("ALL", "INSTALLED", "AGENT", "CORE_RUNTIME")
-$filterLabels = @{
-    "ALL"          = "全部顯示"
-    "INSTALLED"    = "僅已安裝"
-    "AGENT"        = "僅 AI Agent"
-    "CORE_RUNTIME" = "僅核心/執行環境"
-}
-$filterIdx = 0
+# ==============================================================================
+# 主視圖互動迴圈 (秒開渲染 + 游標多選引擎 + 動態分類篩選)
+# ==============================================================================
 
-while ($true) {
-    Show-Header -Subtitle "工具管理中心" -RootDir $RootDir
-    Write-Status -Level "INFO" -Message "正在平行查詢線上最新版本，請稍候..."
+$onlineCache = Get-VersionCache -RootDir $RootDir
+$filterDefs  = @(Get-ToolFilterDefinitions -RootDir $RootDir)
+$global:PortableFilterIdx = 0
 
-    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    try {
-        $iss.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass
-    } catch {}
-
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, 8, $iss, $Host)
-    $pool.Open()
-    $jobs = @()
-
-    $isSingleFileMode = [bool]$global:PortableCoreSourceB64
+function Get-ToolRecordsSnapshot {
+    param([hashtable]$ActiveFilter)
+    $stateCache = Get-ToolState -RootDir $RootDir
+    $allRecords = @()
 
     foreach ($key in $orderedKeys) {
-        $meta       = $toolsCfg[$key]
-        $scriptName = if ($meta.Installer) { $meta.Installer } else { $key }
+        $meta        = $toolsCfg[$key]
+        $isInstalled = Test-ToolInstalled -RootDir $RootDir -ToolKey $key
+        $isEnabled   = if ($isInstalled) { Test-ToolEnabled -RootDir $RootDir -ToolKey $key -StateCache $stateCache } else { $false }
 
-        $ps = [PowerShell]::Create()
-        $ps.RunspacePool = $pool
-
-        if ($isSingleFileMode) {
-            $funcCmd  = Get-Command "Invoke-Installer_$scriptName" -ErrorAction SilentlyContinue
-            $funcBody = if ($funcCmd) { $funcCmd.Definition } else { "" }
-
-            [void]$ps.AddScript({
-                param($UiB64, $CoreB64, $AppCfg, $FuncBody, $Root, $Key)
-                $ErrorActionPreference = "Stop"
-                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
-                if (-not $FuncBody) { return "待實作" }
-                try {
-                    $global:PortableAppConfig = $AppCfg
-                    $uiSrc = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($UiB64))
-                    New-Module -Name "ui_menu" -ScriptBlock ([ScriptBlock]::Create($uiSrc)) | Import-Module -Force
-                    $coreSrc = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($CoreB64))
-                    New-Module -Name "sys_core" -ScriptBlock ([ScriptBlock]::Create($coreSrc)) | Import-Module -Force
-                    $sb = [ScriptBlock]::Create($FuncBody)
-                    $info = & $sb -RootDir $Root -ToolKey $Key -Mode "query"
-                    if ($info -and $info.Version) { return $info.Version }
-                    return "查詢失敗"
-                } catch {
-                    $msg = $_.Exception.Message
-                    if ($msg -match "403|rate limit") { return "API達上限" }
-                    return "錯誤: $msg"
-                }
-            }).AddArgument($global:PortableUISourceB64).AddArgument($global:PortableCoreSourceB64).AddArgument($global:PortableAppConfig).AddArgument($funcBody).AddArgument($RootDir).AddArgument($key)
+        $verFile  = Join-Path $RootDir "apps\$($meta.Dir)\version.txt"
+        $localVer = if ($isInstalled) {
+            if (Test-Path $verFile) { (Get-Content $verFile -First 1).Trim() } else { "已安裝" }
         } else {
-            $installer = Join-Path $RootDir "_src\app_$scriptName.ps1"
-            [void]$ps.AddScript({
-                param($InstallerPath, $Root, $Key)
-                $ErrorActionPreference = "Stop"
-                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
-                if (-not (Test-Path $InstallerPath)) { return "待實作" }
-                try {
-                    $info = & $InstallerPath -RootDir $Root -ToolKey $Key -Mode "query"
-                    if ($info -and $info.Version) { return $info.Version }
-                    return "查詢失敗"
-                } catch {
-                    $msg = $_.Exception.Message
-                    if ($msg -match "403|rate limit") { return "API達上限" }
-                    return "錯誤: $msg"
+            "-"
+        }
+
+        $hasCache  = $onlineCache.ContainsKey($key)
+        $onlineVer = if ($hasCache) { [string]$onlineCache[$key] } else { "未檢查" }
+        $isError   = ($onlineVer -in @("查詢失敗", "API達上限", "待實作"))
+
+        $status      = "未檢查"
+        $statusColor = "DarkGray"
+        $needUpdate  = $false
+
+        if (-not $isInstalled) {
+            $status      = if ($hasCache -and -not $isError) { "可安裝" } elseif ($isError) { $onlineVer } else { "未安裝" }
+            $statusColor = if ($isError) { "Red" } else { "Yellow" }
+        } elseif (-not $hasCache) {
+            $status      = "已安裝 (未檢查)"
+            $statusColor = "DarkGray"
+        } elseif ($isError) {
+            $status      = $onlineVer
+            $statusColor = "Red"
+        } elseif ($localVer -ne $onlineVer) {
+            $status      = "可更新!"
+            $statusColor = "Green"
+            $needUpdate  = $true
+        } else {
+            $status      = "已是最新"
+            $statusColor = "Green"
+        }
+
+        $depText = if ($meta.DependsOn -and $meta.DependsOn.Count -gt 0) { " │ 依賴: $($meta.DependsOn -join ', ')" } else { "" }
+        $descStr = "$($meta.Name) (apps\$($meta.Dir))$depText  [熱鍵: T 切換啟用 / Delete 移除]"
+
+        $allRecords += [PSCustomObject]@{
+            Key         = $key
+            Category    = if ($meta.Category) { $meta.Category } else { "Core" }
+            Name        = $meta.Name
+            IsInstalled = $isInstalled
+            IsEnabled   = $isEnabled
+            StateLabel  = if (-not $isInstalled) { "  -" } elseif ($isEnabled) { "[啟用]" } else { "[停用]" }
+            StateColor  = if (-not $isInstalled) { "DarkGray" } elseif ($isEnabled) { "Green" } else { "DarkGray" }
+            LocalVer    = $localVer
+            LocalColor  = if ($localVer -eq "-") { "DarkGray" } else { "Cyan" }
+            OnlineVer   = $onlineVer
+            OnlineColor = if (-not $hasCache) { "DarkGray" } elseif ($isError) { "Red" } else { "White" }
+            Status      = $status
+            StatusColor = $statusColor
+            NeedUpdate  = $needUpdate
+            Desc        = $descStr
+        }
+    }
+
+    $viewRecords = @($allRecords | Where-Object { & $ActiveFilter.FilterScript $_ })
+
+    return @{
+        All  = $allRecords
+        View = $viewRecords
+    }
+}
+
+while ($true) {
+    $currFilterDef  = $filterDefs[$global:PortableFilterIdx]
+    $snap           = Get-ToolRecordsSnapshot -ActiveFilter $currFilterDef
+    $allRecords     = $snap.All
+    $viewList       = $snap.View
+    $installedCount = @($allRecords | Where-Object { $_.IsInstalled }).Count
+    $div            = Get-LineDivider
+    $allFilterNames = (@($filterDefs | ForEach-Object { $_.Label })) -join " / "
+
+    $actionButtons = @(
+        @{
+            Id     = "CHECK_ALL"
+            Key    = "C"
+            Label  = "檢查所有工具最新版本"
+            Desc   = "向官方 API / GitHub 查詢所有工具的最新版本號（快取 30 分鐘）"
+            Action = {
+                param($picked)
+                Invoke-QueryAllToolsVersion -CacheMap $onlineCache
+                return "RETURN_REFRESH"
+            }
+        }
+        @{
+            Id     = "UPDATE_ALL"
+            Key    = "A"
+            Label  = "更新所有已安裝項目"
+            Desc   = "自動檢查並升級所有已安裝且有新版本的工具"
+            Action = {
+                param($picked)
+                if ($onlineCache.Count -eq 0) {
+                    Invoke-QueryAllToolsVersion -CacheMap $onlineCache
                 }
-            }).AddArgument($installer).AddArgument($RootDir).AddArgument($key)
-        }
-
-        $jobs += [PSCustomObject]@{ Key = $key; PS = $ps; Handle = $ps.BeginInvoke() }
-    }
-
-    $onlineResults = @{}
-    foreach ($j in $jobs) {
-        $onlineResults[$j.Key] = $j.PS.EndInvoke($j.Handle) | Select-Object -First 1
-        $j.PS.Dispose()
-    }
-    $pool.Close()
-    $pool.Dispose()
-
-    $needRequery = $false
-
-    while (-not $needRequery) {
-        $stateCache = Get-ToolState -RootDir $RootDir
-        $allRecords = @()
-        $idx = 1
-
-        foreach ($key in $orderedKeys) {
-            $meta        = $toolsCfg[$key]
-            $isInstalled = Test-ToolInstalled -RootDir $RootDir -ToolKey $key
-            $isEnabled   = if ($isInstalled) { Test-ToolEnabled -RootDir $RootDir -ToolKey $key -StateCache $stateCache } else { $false }
-
-            $verFile   = Join-Path $RootDir "apps\$($meta.Dir)\version.txt"
-            $localVer  = if ($isInstalled) {
-                if (Test-Path $verFile) { (Get-Content $verFile -First 1).Trim() } else { "已安裝" }
-            } else {
-                "未安裝"
+                $latestSnap = Get-ToolRecordsSnapshot -ActiveFilter $filterDefs[0]
+                $targets    = @($latestSnap.All | Where-Object { $_.IsInstalled -and $_.NeedUpdate })
+                if ($targets.Count -eq 0) {
+                    Write-Host ""
+                    Write-Status -Level "OK" -Message "所有已安裝工具皆為最新版本！"
+                    Wait-UserPause
+                } else {
+                    Invoke-ToolInstallBatch -TargetRecords $targets -VersionCache $onlineCache
+                }
+                return "RETURN_REFRESH"
             }
-            $onlineVer = [string]$onlineResults[$key]
-
-            $status     = "已是最新"
-            $needUpdate = $false
-            $isError    = ($onlineVer -in @("查詢失敗", "API達上限", "待實作")) -or ($onlineVer -like "錯誤:*")
-
-            if (-not $isInstalled) {
-                $status = "未安裝"
-            } elseif (-not $isError -and $localVer -ne $onlineVer) {
-                $status     = "可更新!"
-                $needUpdate = $true
-            } elseif ($isError) {
-                $status = $onlineVer
+        }
+        @{
+            Id     = "FILTER"
+            Key    = "F"
+            Label  = "切換分類篩選 (目前：$($currFilterDef.Label))"
+            Desc   = "在「$allFilterNames」之間循環切換"
+            Action = {
+                param($picked)
+                $global:PortableFilterIdx = ($global:PortableFilterIdx + 1) % $filterDefs.Count
+                return "RETURN_REFRESH"
             }
-
-            $allRecords += [PSCustomObject]@{
-                ID          = $idx
-                Key         = $key
-                Category    = if ($meta.Category) { $meta.Category } else { "Core" }
-                Name        = $meta.Name
-                IsInstalled = $isInstalled
-                IsEnabled   = $isEnabled
-                StateLabel  = if (-not $isInstalled) { "  -   " } elseif ($isEnabled) { "[啟用]" } else { "[停用]" }
-                LocalVer    = $localVer
-                OnlineVer   = if ($onlineVer -like "錯誤:*") { "查詢異常" } else { $onlineVer }
-                Status      = $status
-                NeedUpdate  = $needUpdate
-            }
-            $idx++
         }
-
-        $currFilter = $filterModes[$filterIdx]
-        $viewRecords = switch ($currFilter) {
-            "INSTALLED"    { @($allRecords | Where-Object { $_.IsInstalled }) }
-            "AGENT"        { @($allRecords | Where-Object { $_.Category -eq "Agent" }) }
-            "CORE_RUNTIME" { @($allRecords | Where-Object { $_.Category -in @("Core", "Runtime") }) }
-            default        { $allRecords }
-        }
-
-        $installedCount = @($allRecords | Where-Object { $_.IsInstalled }).Count
-        $maxId          = $allRecords.Count
-
-        $renderHeaderBlock = {
-            $div = Get-LineDivider
-            $hId     = Format-PadRight "ID" 4
-            $hCat    = Format-PadRight "分類" 7
-            $hName   = Format-PadRight "工具名稱" 23
-            $hState  = Format-PadRight "啟用狀態" 8
-            $hLocal  = Format-PadRight "本地版本" 15
-            $hOnline = Format-PadRight "線上最新版本" 15
-            Write-Host " 檢視篩選: [$($filterLabels[$currFilter])]   (已安裝: $installedCount / $maxId)" -ForegroundColor DarkCyan
-            Write-Host $div -ForegroundColor DarkGray
-            Write-Host " $hId │ $hCat │ $hName │ $hState │ $hLocal │ $hOnline │ 更新狀態" -ForegroundColor White
-            Write-Host $div -ForegroundColor DarkGray
-        }
-
-        $renderItemBlock = {
-            param($r)
-            $isErrRow = ($r.Status -in @("查詢失敗", "API達上限", "待實作")) -or ($r.Status -like "錯誤:*")
-            $rowColor = if ($r.Status -eq "可更新!") {
-                "Green"
-            } elseif (-not $r.IsInstalled) {
-                "Yellow"
-            } elseif (-not $r.IsEnabled) {
-                "DarkGray"
-            } elseif ($isErrRow) {
-                "Red"
-            } else {
-                "Gray"
-            }
-
-            $cId     = Format-PadRight ("[{0,2}]" -f $r.ID) 4
-            $cCat    = Format-PadRight $r.Category 7 -Truncate
-            $cName   = Format-PadRight $r.Name 23 -Truncate
-            $cState  = Format-PadRight $r.StateLabel 8
-            $cLocal  = Format-PadRight $r.LocalVer 15 -Truncate
-            $cOnline = Format-PadRight $r.OnlineVer 15 -Truncate
-            Write-Host " $cId │ $cCat │ $cName │ $cState │ $cLocal │ $cOnline │ $($r.Status)" -ForegroundColor $rowColor
-        }
-
-        $initHint = if ($installedCount -eq 0) { "   [I] 一鍵建置基礎環境" } else { "" }
-        $actionHintText = " [1-$maxId] 安裝/重裝(可逗號多選)   [T 編號] 啟用/停用   [D 編號] 移除`n [A] 更新已安裝項目$initHint   [F] 切換篩選   [C] 清理快取   [R] 重整   [0] 返回"
-
-        $cmd = Invoke-PagedMenu `
-            -Title "工具管理中心" `
-            -Items $viewRecords `
-            -PageSize 7 `
-            -RenderHeader $renderHeaderBlock `
-            -RenderItem $renderItemBlock `
-            -ActionHint $actionHintText `
-            -PromptText "請輸入指令" `
-            -RootDir $RootDir
-
-        if ($cmd -eq "0") { return }
-        if ($cmd -ieq "R") {
-            $needRequery = $true
-            continue
-        }
-        if ($cmd -ieq "F") {
-            $filterIdx = ($filterIdx + 1) % $filterModes.Count
-            continue
-        }
-        if ($cmd -ieq "C") {
-            Invoke-PortableCleanup
-            Wait-UserPause
-            continue
-        }
-        if ($cmd -ieq "I" -and $installedCount -eq 0) {
-            $baseKeys = @("git", "jdk25", "uv", "nodejs", "vscode")
-            $targets  = @($allRecords | Where-Object { $_.Key -in $baseKeys })
-            Invoke-ToolInstallBatch -TargetRecords $targets
-            continue
-        }
-        if ($cmd -ieq "A") {
-            $targets = @($allRecords | Where-Object { $_.IsInstalled -and $_.NeedUpdate })
-            if ($targets.Count -eq 0) {
-                Write-Host ""
-                Write-Status -Level "OK" -Message "所有已安裝工具皆為最新版本！"
+        @{
+            Id     = "CLEANUP"
+            Key    = "X"
+            Label  = "清理下載快取與舊版資料夾"
+            Desc   = "清除 apps\_cache 暫存檔案（保留 7zr.exe）與已移除工具的殘留目錄"
+            Action = {
+                param($picked)
+                Invoke-PortableCleanup
                 Wait-UserPause
-            } else {
-                Invoke-ToolInstallBatch -TargetRecords $targets
+                return "RETURN_REFRESH"
             }
-            continue
         }
-        if ($cmd -match '^(?i)T\s*(.+)$') {
-            $ids = Parse-IdList -RawText $Matches[1] -MaxId $maxId
-            if ($ids.Count -gt 0) {
-                $targets = @($allRecords | Where-Object { $ids -contains $_.ID })
+        @{
+            Id     = "BACK"
+            Key    = "0"
+            Label  = "返回主選單"
+            Desc   = "返回可攜式開發環境啟動器主選單"
+            Action = {
+                param($picked)
+                return "RETURN"
+            }
+        }
+    )
+
+    $customKeyHandler = {
+        param($keyInfo, $currGlobalIdx, $pickedArr)
+        $vKey = $keyInfo.Key
+
+        if ($vKey -eq [ConsoleKey]::T) {
+            $targets = if ($pickedArr -and $pickedArr.Count -gt 0) {
+                @($pickedArr | ForEach-Object { $viewList[$_ - 1] })
+            } elseif ($currGlobalIdx -ge 0 -and $currGlobalIdx -lt $viewList.Count) {
+                @($viewList[$currGlobalIdx])
+            } else { @() }
+
+            if ($targets.Count -gt 0) {
                 Invoke-ToolToggleBatch -TargetRecords $targets
+                return "RETURN_REFRESH"
             }
-            continue
-        }
-        if ($cmd -match '^(?i)D\s*(.+)$') {
-            $ids = Parse-IdList -RawText $Matches[1] -MaxId $maxId
-            if ($ids.Count -gt 0) {
-                $targets = @($allRecords | Where-Object { $ids -contains $_.ID })
-                Invoke-ToolRemoveBatch -TargetRecords $targets
-            }
-            continue
         }
 
-        # 純數字或逗號分隔數字：安裝／重裝指定工具
-        $installIds = Parse-IdList -RawText $cmd -MaxId $maxId
-        if ($installIds.Count -gt 0) {
-            $targets = @($allRecords | Where-Object { $installIds -contains $_.ID })
-            Invoke-ToolInstallBatch -TargetRecords $targets
+        if ($vKey -eq [ConsoleKey]::Delete) {
+            $targets = if ($pickedArr -and $pickedArr.Count -gt 0) {
+                @($pickedArr | ForEach-Object { $viewList[$_ - 1] })
+            } elseif ($currGlobalIdx -ge 0 -and $currGlobalIdx -lt $viewList.Count) {
+                @($viewList[$currGlobalIdx])
+            } else { @() }
+
+            if ($targets.Count -gt 0) {
+                Invoke-ToolRemoveBatch -TargetRecords $targets
+                return "RETURN_REFRESH"
+            }
         }
+
+        return $null
     }
+
+    $navResult = Invoke-MultiSelectMenu `
+        -Subtitle "工具管理中心" `
+        -Items $viewList `
+        -PageSize 10 `
+        -RootDir $RootDir `
+        -RenderHeaderExtra {
+            $hPrefix = "           "
+            $hCat    = Format-PadRight "分類" 8
+            $hName   = Format-PadRight "工具名稱" 22
+            $hState  = Format-PadRight "狀態" 8
+            $hLocal  = Format-PadRight "本地版本" 14
+            $hOnline = Format-PadRight "線上版本" 14
+            $hStat   = "更新狀態"
+            Write-Host " 檢視篩選: [$($currFilterDef.Label)]   (已安裝: $installedCount / $($allRecords.Count))   │   熱鍵: [T] 啟用/停用  [Del] 移除" -ForegroundColor DarkCyan
+            Write-Host "$hPrefix$hCat$hName$hState$hLocal$hOnline$hStat" -ForegroundColor White
+            Write-Host $div -ForegroundColor DarkGray
+        } `
+        -FormatItem {
+            param($rec, $globalIdx)
+            return @{
+                Cat         = $rec.Category
+                Name        = $rec.Name
+                State       = $rec.StateLabel
+                StateColor  = $rec.StateColor
+                LocalVer    = $rec.LocalVer
+                LocalColor  = $rec.LocalColor
+                OnlineVer   = $rec.OnlineVer
+                OnlineColor = $rec.OnlineColor
+                Status      = $rec.Status
+                StatusColor = $rec.StatusColor
+                Desc        = $rec.Desc
+            }
+        } `
+        -ExecutePrefix "安裝／更新已勾選的工具：" `
+        -OnExecuteSelected {
+            param($pickedIndices)
+            $targets = @($pickedIndices | ForEach-Object { $viewList[$_ - 1] })
+            Invoke-ToolInstallBatch -TargetRecords $targets -VersionCache $onlineCache
+            return "RETURN_REFRESH"
+        } `
+        -ActionButtons $actionButtons `
+        -CustomKeyHandler $customKeyHandler
+
+    if ($null -eq $navResult) { return }
 }

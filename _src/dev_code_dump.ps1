@@ -2,7 +2,7 @@
 $RootDir = Split-Path -Parent $PSScriptRoot
 $srcDir  = $PSScriptRoot
 
-Import-Module (Join-Path $srcDir "ui_menu.psm1") -Force
+Import-Module (Join-Path $srcDir "ui_core.psm1") -Force
 Import-Module (Join-Path $srcDir "sys_core.psm1") -Force
 
 $verTag     = (Get-AppConfig -RootDir $RootDir).AppVer

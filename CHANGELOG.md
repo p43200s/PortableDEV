@@ -1,5 +1,48 @@
 # 更新日誌
 
+## [0.5.0] - 2026-12-05
+
+### 新增
+
+- **本地端 LLM 推論引擎與背景服務生命週期管理 (`app_llamacpp.ps1` / `svc_ai_runtime.ps1`)**：
+  - 支援一鍵安裝 `llama.cpp`（自動解析 GitHub 最新 `bNNNN` 建置標籤），並提供 **CUDA 12**、**CUDA 13** 與 **Vulkan** 三種運算後端變體選擇（自動合併對應 `cudart` 執行庫，並在切換不同後端時強制先清除舊檔以避免 DLL 衝突）。
+  - 實作背景推論服務管理（`Start-LlamaServerBackground` / `Stop-LlamaServerBackground`），具備 Port 占用偵測與自動遞增避讓（`Find-AvailableLlamaPort`）、`/health` 就緒輪詢（支援按 `Esc` 隨時取消載入）、執行期狀態追蹤（`data\llama_runtime.json`）以及 **Win32 Console 關閉攔截（`PortableDevConsoleGuard`）與 `PowerShell.Exiting` 全場景資源回收掛鉤**，確保關閉視窗時自動終止背景程序、釋放 VRAM 並解除隨身碟 `.gguf` 模型與 DLL 檔案鎖定。
+  - 推論服務啟動或切換模型時，自動以 Read-Modify-Write 模式將實際綁定埠號與已下載模型同步寫入 `data\.config\opencode\opencode.json`，讓 **OpenCode** 開箱即用本地端模型。
+- **本地端 AI 管理中心 (`ui_ai_manager.ps1`) 與硬體 VRAM 參數檔位 (`Models\models.json`)**：
+  - 主選單新增 `[L] 啟動/停止 Llama` 一鍵切換推論服務與 `[M] 本地端 AI 管理` 專責介面，並於主選單儀表板即時顯示 Llama 連線位址、運算後端與目前啟用模型。
+  - 內建 **Gemma 4 26B A4B**、**Qwen3-Coder-30B-A3B**、**DeepSeek-R1-Distill-Qwen-7B** 與 **Devstral-Small 24B** 四款精選 Q4_K_M GGUF 模型推薦清單，支援斷點續傳下載、單選互斥啟用（運行中自動平滑重啟切換）、自訂 GGUF 直連網址新增（自動轉換 Hugging Face `/blob/` 為 `/resolve/`）、名稱／說明編輯（`[E]`）與檔案／紀錄雙模式刪除（`[Del]`）。
+  - 內建 **8G**、**8~16G**、**16~24G** 與 **大於 24G** 四檔硬體 VRAM 預設參數集，按 `[P]` 即可循環切換並自動調整 GPU 卸載層數（`-ngl`）、上下文長度（`-c`）、Flash Attention（`-fa`）與 KV 快取量化格式（`-ctk` / `-ctv`）。
+- **新增 Anthropic Claude Code 支援 (`app_claude.ps1`)**：
+  - 串接 Anthropic 官方發布端點查詢最新原生執行檔，透過官方 `manifest.json` 進行 **SHA-256 雜湊校驗**，免依賴 Node.js 即可獨立運行，並自動將設定與登入狀態隔離於 `data\.claude`（同步注入 `CLAUDE_CODE_GIT_BASH_PATH` 指向可攜版 Git Bash）。
+
+### 調整
+
+- **宣告式資料驅動安裝引擎 (`sys_core.psm1` / `sys_tools.psd1`)**：
+  - 將原有的 `sys_downloader.psm1`、`sys_installer.psm1` 整併回 `sys_core.psm1`，並導入資料驅動的宣告式查詢與安裝調度器（`Invoke-ToolInstaller`），支援 `AdoptiumApi`、`NodeIndex`、`JsonManifest` 與 `GitHubTag` 四種來源類型及 `DirectCopy`、`SingleBinary`、`NestedDir` 安裝原語，正式淘汰 `app_jdk.ps1`、`app_nodejs.ps1`、`app_agy.ps1`、`app_codex.ps1` 與 `app_opencode.ps1` 等重複性腳本。
+  - 擴充 `apps\installed.json` 登記格式，新增 `Variant` 欄位以記錄工具安裝變體（例如 `cuda12` / `cuda13` / `vulkan`）。
+- **模組架構精簡整併 (`svc_runtime.ps1` / `ui_toolkit.psm1`)**：
+  - 將 `svc_vscode.ps1` 與 `svc_android.ps1` 整併為統一執行期環境服務 `svc_runtime.ps1`（透過 `-Target` 與 `-Action` 路由分派）。
+  - 將 `ui_core.psm1`、`ui_cursor_menu.psm1` 與 `ui_multiselect_menu.psm1` 整併為統一終端機 UI 互動與排版引擎 `ui_toolkit.psm1`（`Invoke-InteractiveMenu` 同時支援 `Single` 與 `Multi` 模式，並新增動態資料提供者 `ItemsProvider` 與自訂多欄格式化 `FormatItem`）。
+- **VS Code 啟動留守守護機制 (`ui_launcher.ps1`)**：啟動 `[1] VS Code` 後，主視窗將維持留守狀態作為 `llama-server` 的唯一生命週期守護者，方便隨時按任意鍵返回主選單啟停推論服務或切換模型。
+
+### 修復
+
+- **受管 Python 可攜路徑相容性 (`app_uv.ps1`)**：移除 `uv` 建立的絕對路徑 `.exe` 跳板，改於 `data\.local\bin` 生成基於相對路徑（`%~dp0`）的 `python.cmd` 與 `python3.cmd` 批次轉發器，徹底解決隨身碟更換電腦或變更磁碟代號後 `python` 指令失效的問題。
+
+## [0.4.3] - 2026-12-05
+
+### 新增
+
+- **通用斷點續傳下載引擎 (`sys_downloader.psm1`)**：獨立抽離下載與快取邏輯，支援動態同層 `_cache` 暫存斷點續傳，並提供快取保留（`-KeepInCache`）與直達目標目錄雙模式，同時統一 `Get-Portable7Zip` 解壓縮依賴取得。
+- **通用解壓與集中化安裝登記引擎 (`sys_installer.psm1`)**：整合 `Expand-PortableArchive` 與三大標準安裝原語（`Install-SingleBinaryPackage`、`Install-NestedDirPackage`、`Install-DirectArchivePackage`），並透過 `Complete-ToolInstall` 將已安裝工具版本、目錄、架構與時間集中登記於 `apps\installed.json`（正式汰除分散於各目錄的 `version.txt`）。
+- **執行期環境服務模組 (`svc_vscode.ps1` / `svc_android.ps1`)**：將 VS Code 可攜目錄初始化、JDK／Python 路徑同步、語系快取重建與背景啟動，以及 Android `.android` 目錄聯接（Junction）與金鑰備援同步從主選單與核心庫獨立抽離，支援開發腳本與單檔記憶體函式雙模式調用。
+
+### 調整
+
+- **系統核心瘦身與表現層分離 (`sys_core.psm1` / `ui_core.psm1`)**：將環境自我檢測重構為資料查詢（`Get-EnvironmentCheckReport`）與視圖渲染（`Show-EnvironmentReport`）分離架構，並在 `ui_core.psm1` 新增 `Write-Divider`、`Write-KeyValueList` 與 `Write-StepBanner` 共用排版元件。
+- **全工具安裝器與管理中心全面對接新架構 (`app_*.ps1` / `sys_updater.ps1` / `ui_updater.ps1`)**：全部 9 支工具安裝器與啟動器更新模組全面改用新下載／安裝引擎；工具管理中心改用 `Get-InstalledManifest` 單次讀取快取查詢本地狀態，並在移除工具時同步清理 `apps\installed.json` 紀錄。
+- **升級注意事項**：因本版本正式淘汰舊版 `version.txt` 改採 `apps\installed.json` 集中登記，從舊版覆蓋升級後，請前往 `[U] 工具管理中心` 重新勾選已安裝工具執行一次安裝以建立清單紀錄。
+
 ## [0.4.2] - 2026-12-03
 
 ### 新增
@@ -78,7 +121,7 @@
 
 ### 新增
 
-- **輕量化 Python 環境管理 (`uv`)**：以高性能的 `uv`（`uv.ps1`）全面取代體積龐大的 WinPython，自動將受管 Python 與套件快取隔離於 `data\.uv` 沙盒中。
+- **輕量化 Python 環境管理 (`uv`)**：以高性能的 `uv`（`uv.ps1`）全面取代體積龐大的 WinPython，自動將受管 Python 與套件快取隔離於 `data\.uv` 目錄中。
 - **統一介面模組 (`ui.psm1`)**：建立獨立介面元件庫，統一全系統狀態標籤（`Write-Status`）、分隔線、頁首頁尾與互動式暫停提示。
 - **單一設定來源 (`tools.psd1`)**：新增 `AppName` 與 `AppVer` 全域設定，讓視窗標題、打包檔名與原始碼匯出檔名自動同步，免除手動維護。
 - **GitHub 無限流版本查詢 (`Get-GitHubLatestTag`)**：改用 `releases/latest` HTTP 重導向標頭解析 `git` 與 `uv` 最新版本，徹底繞過 GitHub API 每小時 60 次未認證限流。

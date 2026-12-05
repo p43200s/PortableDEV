@@ -8,7 +8,9 @@ $ErrorActionPreference = "Stop"
 $srcDir     = Join-Path $RootDir "_src"
 $psdPath    = Join-Path $srcDir "sys_tools.psd1"
 $psdRaw     = Get-Content -LiteralPath $psdPath -Raw -Encoding UTF8
-$configData = Import-PowerShellDataFile -Path $psdPath
+# 以 UTF-8 文字解析 psd1（不依賴 BOM，避免 PowerShell 5.1 以 Big5 誤讀中文字串）
+$psdAst     = [System.Management.Automation.Language.Parser]::ParseInput($psdRaw, [ref]$null, [ref]$null)
+$configData = $psdAst.Find({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $false).SafeGetValue()
 
 $verTag  = $configData.AppVer
 $batName = "PortableDEV_$verTag.bat"
@@ -21,12 +23,10 @@ $chunks = [System.Collections.Generic.List[string]]::new()
 # 1. 注入全域設定檔快取，免除執行期讀取外部 sys_tools.psd1
 $chunks.Add('$global:PortableAppConfig = ' + $psdRaw.Trim())
 
-# 2. 按相依順序合併所有 .psm1 模組（移除 Export-ModuleMember 使其成為全域函式）
+# 2. 按相依順序合併核心 .psm1 模組（移除 Export-ModuleMember 使其成為全域函式）
 $moduleOrder = @(
-    "sys_core.psm1",
-    "ui_core.psm1",
-    "ui_cursor_menu.psm1",
-    "ui_multiselect_menu.psm1"
+    "ui_toolkit.psm1",
+    "sys_core.psm1"
 )
 
 foreach ($modName in $moduleOrder) {
@@ -40,25 +40,38 @@ foreach ($modName in $moduleOrder) {
     $chunks.Add($raw.Trim())
 }
 
-# 3. 將所有 app_*.ps1 安裝腳本封裝為 Invoke-Installer_<名稱> 記憶體函式
+# 3. 將保留的客製 app_*.ps1 安裝腳本封裝為 Invoke-App_<名稱> 記憶體函式
 $appFiles = Get-ChildItem -Path $srcDir -Filter "app_*.ps1" | Sort-Object Name
 foreach ($appFile in $appFiles) {
     $shortName = $appFile.BaseName -replace '^app_', ''
     $raw       = Get-Content -LiteralPath $appFile.FullName -Raw -Encoding UTF8
 
-    # 移除子腳本內部的 Import-Module 語句（單檔模式下函式已全部在全域記憶體中）
-    $raw = $raw -replace '(?m)^\s*if\s*\(-not\s*\(Get-Module.*$', ''
-    $raw = $raw -replace '(?m)^\s*Import-Module.*$', ''
-
-    $chunks.Add("# --- $($appFile.Name) -> Invoke-Installer_$shortName ---")
-    $chunks.Add("function global:Invoke-Installer_$shortName {`r`n$($raw.Trim())`r`n}")
+    $chunks.Add("# --- $($appFile.Name) -> Invoke-App_$shortName ---")
+    $chunks.Add("function global:Invoke-App_$shortName {`r`n$($raw.Trim())`r`n}")
 }
 
-# 4. 合併獨立功能腳本（sys_updater.ps1 直接注入全域函式；ui_updater.ps1 封裝為 Show-ToolUpdaterMenu）
+# 4. 將統一執行期服務 svc_runtime.ps1 封裝為 Invoke-SvcRuntime 記憶體函式
+$svcPath = Join-Path $srcDir "svc_runtime.ps1"
+if (-not (Test-Path $svcPath)) {
+    throw "找不到執行期環境服務腳本: $svcPath"
+}
+$svcRaw = Get-Content -LiteralPath $svcPath -Raw -Encoding UTF8
+$chunks.Add("# --- svc_runtime.ps1 -> Invoke-SvcRuntime ---")
+$chunks.Add("function global:Invoke-SvcRuntime {`r`n$($svcRaw.Trim())`r`n}")
+
+# 4b. 合併 llama-server 生命週期函式庫 svc_ai_runtime.ps1（原為 dot-source，函式皆已宣告為 global:）
+$svcAiPath = Join-Path $srcDir "svc_ai_runtime.ps1"
+if (-not (Test-Path $svcAiPath)) {
+    throw "找不到 AI 執行期服務腳本: $svcAiPath"
+}
+$svcAiRaw = Get-Content -LiteralPath $svcAiPath -Raw -Encoding UTF8
+$chunks.Add("# --- svc_ai_runtime.ps1 ---")
+$chunks.Add($svcAiRaw.Trim())
+
+# 5. 合併獨立功能腳本（sys_updater.ps1 直接注入全域函式；ui_updater.ps1 封裝為 Show-ToolUpdaterMenu）
 $sysUpdaterPath = Join-Path $srcDir "sys_updater.ps1"
 if (Test-Path $sysUpdaterPath) {
     $sysUpdaterRaw = Get-Content -LiteralPath $sysUpdaterPath -Raw -Encoding UTF8
-    $sysUpdaterRaw = $sysUpdaterRaw -replace '(?s)# <DEV_ONLY_START>.*?# <DEV_ONLY_END>\r?\n?', ''
     $chunks.Add("# --- sys_updater.ps1 ---")
     $chunks.Add($sysUpdaterRaw.Trim())
 }
@@ -68,20 +81,43 @@ if (-not (Test-Path $uiUpdaterPath)) {
     throw "找不到工具管理中心腳本: $uiUpdaterPath"
 }
 $uiUpdaterRaw = Get-Content -LiteralPath $uiUpdaterPath -Raw -Encoding UTF8
-$uiUpdaterRaw = $uiUpdaterRaw -replace '(?s)# <DEV_ONLY_START>.*?# <DEV_ONLY_END>\r?\n?', ''
 $chunks.Add("# --- ui_updater.ps1 -> Show-ToolUpdaterMenu ---")
 $chunks.Add("function global:Show-ToolUpdaterMenu {`r`n$($uiUpdaterRaw.Trim())`r`n}")
 
-# 5. 放入主進入點 ui_launcher.ps1，將呼叫外部 ui_updater.ps1 替換為記憶體函式呼叫
+$updaterCallPattern = '&\s*\(Join-Path\s+\$PSScriptRoot\s+"ui_updater\.ps1"\)'
+
+# 5b. 將本地端 AI 管理中心 ui_ai_manager.ps1 封裝為 Show-AiManagerMenu（其內部跳轉 [U] 亦改為記憶體函式）
+$uiAiPath = Join-Path $srcDir "ui_ai_manager.ps1"
+if (-not (Test-Path $uiAiPath)) {
+    throw "找不到本地端 AI 管理中心腳本: $uiAiPath"
+}
+$uiAiRaw = Get-Content -LiteralPath $uiAiPath -Raw -Encoding UTF8
+$uiAiRaw = $uiAiRaw -replace $updaterCallPattern, 'Show-ToolUpdaterMenu'
+$chunks.Add("# --- ui_ai_manager.ps1 -> Show-AiManagerMenu ---")
+$chunks.Add("function global:Show-AiManagerMenu {`r`n$($uiAiRaw.Trim())`r`n}")
+
+# 6. 放入主進入點 ui_launcher.ps1，將呼叫外部 ui_updater.ps1 / ui_ai_manager.ps1 替換為記憶體函式呼叫
 $launcherRaw = Get-Content -LiteralPath (Join-Path $srcDir "ui_launcher.ps1") -Raw -Encoding UTF8
 $launcherRaw = $launcherRaw -replace '(?s)# <DEV_ONLY_START>.*?# <DEV_ONLY_END>\r?\n?', ''
-$launcherRaw = $launcherRaw -replace '&\s*\(Join-Path\s+\$PSScriptRoot\s+"ui_updater\.ps1"\)', 'Show-ToolUpdaterMenu'
+$launcherRaw = $launcherRaw -replace $updaterCallPattern, 'Show-ToolUpdaterMenu'
+$launcherRaw = $launcherRaw -replace '&\s*\(Join-Path\s+\$PSScriptRoot\s+"ui_ai_manager\.ps1"\)', 'Show-AiManagerMenu'
 $chunks.Add("# --- ui_launcher.ps1 ---")
 $chunks.Add($launcherRaw.Trim())
 
 $coreBody = $chunks -join "`r`n`r`n"
 
-# 6. 輸出 Polyglot 單一執行檔（無 BOM UTF-8，確保 cmd.exe 正確解析首行）
+# 6b. 封裝後自我檢查：語法剖析 + 未經 Get-Command 防護的外部腳本路徑呼叫（單檔模式下 $PSScriptRoot 為空）
+$parseErrors = $null
+[void][System.Management.Automation.Language.Parser]::ParseInput($coreBody, [ref]$null, [ref]$parseErrors)
+if ($parseErrors.Count -gt 0) {
+    throw "封裝內容語法剖析失敗：$($parseErrors[0].Message)（第 $($parseErrors[0].Extent.StartLineNumber) 行）"
+}
+$leftoverCalls = @([regex]::Matches($coreBody, '&\s*\(Join-Path\s+\$PSScriptRoot\s+"(?!svc_runtime\.ps1")[^"]+\.ps1"\)') | ForEach-Object { $_.Value } | Select-Object -Unique)
+if ($leftoverCalls.Count -gt 0) {
+    throw "封裝內容仍有外部腳本呼叫未轉為記憶體函式：$($leftoverCalls -join '；')"
+}
+
+# 7. 輸出 Polyglot 單一執行檔（無 BOM UTF-8，確保 cmd.exe 正確解析首行）
 $batHeader = @'
 <# :
 @echo off

@@ -1,4 +1,8 @@
-﻿$global:ProgressPreference = 'SilentlyContinue'
+﻿# ==============================================================================
+# sys_core.psm1 - 統一系統核心引擎（環境沙盒、JSON 持久化、下載解壓與宣告式安裝）
+# ==============================================================================
+
+$global:ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
 
 # 模組首次載入時記錄宿主機原始環境變數快照，供切換環境時還原使用
@@ -34,8 +38,8 @@ function Get-AppConfig {
         return $global:PortableAppConfig
     }
     $psdPath = Join-Path $RootDir "_src\sys_tools.psd1"
-    if (Test-Path $psdPath) {
-        $global:PortableAppConfig = Import-PowerShellDataFile $psdPath
+    if (Test-Path -LiteralPath $psdPath) {
+        $global:PortableAppConfig = Import-PowerShellDataFile -LiteralPath $psdPath
         return $global:PortableAppConfig
     }
     throw "找不到設定檔: $psdPath"
@@ -64,25 +68,76 @@ function Get-ToolMeta {
 }
 
 # ==============================================================================
-# 狀態管理機制 (data\state.json)
+# 全域統一 JSON 持久化原語
+# ==============================================================================
+
+function Read-JsonData {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+    $map = @{}
+    if (Test-Path -LiteralPath $Path) {
+        try {
+            $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+            if (-not [string]::IsNullOrWhiteSpace($raw)) {
+                $obj = $raw | ConvertFrom-Json
+                if ($null -ne $obj) {
+                    foreach ($prop in $obj.PSObject.Properties) {
+                        $map[$prop.Name] = $prop.Value
+                    }
+                }
+            }
+        } catch {
+            # 若 JSON 檔案損毀或格式異常，容錯回傳空雜湊表
+        }
+    }
+    return $map
+}
+
+function Write-JsonData {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Data,
+
+        [int]$Depth = 4
+    )
+    $parentDir = Split-Path -Parent $Path
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
+
+    $ordered = [ordered]@{}
+    foreach ($k in ($Data.Keys | Sort-Object)) {
+        $ordered[$k] = $Data[$k]
+    }
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    $jsonText  = if ($ordered.Count -gt 0) {
+        ([PSCustomObject]$ordered | ConvertTo-Json -Depth $Depth)
+    } else {
+        "{}"
+    }
+    [System.IO.File]::WriteAllText($Path, $jsonText, $utf8NoBom)
+}
+
+# ==============================================================================
+# 狀態與已安裝清單管理 (data\state.json & apps\installed.json)
 # ==============================================================================
 
 function Get-ToolState {
     param([string]$RootDir)
     $stateFile = Join-Path $RootDir "data\state.json"
+    $rawMap    = Read-JsonData -Path $stateFile
     $stateMap  = @{}
-
-    if (Test-Path $stateFile) {
-        try {
-            $jsonObj = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($jsonObj) {
-                foreach ($prop in $jsonObj.PSObject.Properties) {
-                    $stateMap[$prop.Name] = [bool]$prop.Value
-                }
-            }
-        } catch {
-            # 若 state.json 格式毀損則退回預設狀態，避免阻斷啟動
-        }
+    foreach ($k in $rawMap.Keys) {
+        $stateMap[$k] = [bool]$rawMap[$k]
     }
     return $stateMap
 }
@@ -92,18 +147,12 @@ function Save-ToolState {
         [string]$RootDir,
         [hashtable]$StateMap
     )
-    $dataDir = Join-Path $RootDir "data"
-    if (-not (Test-Path $dataDir)) {
-        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    $stateFile = Join-Path $RootDir "data\state.json"
+    $cleanMap  = @{}
+    foreach ($k in $StateMap.Keys) {
+        $cleanMap[$k] = [bool]$StateMap[$k]
     }
-    $stateFile = Join-Path $dataDir "state.json"
-    $ordered   = [ordered]@{}
-    foreach ($k in ($StateMap.Keys | Sort-Object)) {
-        $ordered[$k] = [bool]$StateMap[$k]
-    }
-    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-    $jsonText  = if ($ordered.Count -gt 0) { ([PSCustomObject]$ordered | ConvertTo-Json -Depth 3) } else { "{}" }
-    [System.IO.File]::WriteAllText($stateFile, $jsonText, $utf8NoBom)
+    Write-JsonData -Path $stateFile -Data $cleanMap -Depth 3
 }
 
 function Set-ToolState {
@@ -117,31 +166,76 @@ function Set-ToolState {
     Save-ToolState -RootDir $RootDir -StateMap $stateMap
 }
 
+function Get-InstalledManifest {
+    param([string]$RootDir)
+    $manifestFile = Join-Path $RootDir "apps\installed.json"
+    return (Read-JsonData -Path $manifestFile)
+}
+
+function Get-InstalledToolVersion {
+    param(
+        [string]$RootDir,
+        [string]$ToolKey,
+        [hashtable]$ManifestCache = $null
+    )
+    $manifest = if ($null -ne $ManifestCache) { $ManifestCache } else { Get-InstalledManifest -RootDir $RootDir }
+    if ($manifest.ContainsKey($ToolKey)) {
+        $entry = $manifest[$ToolKey]
+        if ($null -ne $entry -and -not [string]::IsNullOrWhiteSpace([string]$entry.Version)) {
+            return [string]$entry.Version
+        }
+    }
+    return $null
+}
+
+function Get-InstalledToolVariant {
+    param(
+        [string]$RootDir,
+        [string]$ToolKey,
+        [hashtable]$ManifestCache = $null
+    )
+    $manifest = if ($null -ne $ManifestCache) { $ManifestCache } else { Get-InstalledManifest -RootDir $RootDir }
+    if ($manifest.ContainsKey($ToolKey)) {
+        $entry = $manifest[$ToolKey]
+        if ($null -ne $entry -and $null -ne $entry.PSObject.Properties["Variant"] -and -not [string]::IsNullOrWhiteSpace([string]$entry.Variant)) {
+            return [string]$entry.Variant
+        }
+    }
+    return $null
+}
+
 function Test-ToolInstalled {
     param(
         [string]$RootDir,
-        [string]$ToolKey
+        [string]$ToolKey,
+        [hashtable]$ManifestCache = $null
     )
     $meta      = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
     $targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
-    return ((Test-Path $targetDir) -and ($null -ne (Get-ChildItem -Path $targetDir -ErrorAction SilentlyContinue | Select-Object -First 1)))
+    $hasFiles  = (Test-Path -LiteralPath $targetDir) -and ($null -ne (Get-ChildItem -LiteralPath $targetDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1))
+    if (-not $hasFiles) {
+        return $false
+    }
+
+    $manifest = if ($null -ne $ManifestCache) { $ManifestCache } else { Get-InstalledManifest -RootDir $RootDir }
+    return $manifest.ContainsKey($ToolKey)
 }
 
 function Test-ToolEnabled {
     param(
         [string]$RootDir,
         [string]$ToolKey,
-        [hashtable]$StateCache = $null
+        [hashtable]$StateCache = $null,
+        [hashtable]$ManifestCache = $null
     )
-    if (-not (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey)) {
+    if (-not (Test-ToolInstalled -RootDir $RootDir -ToolKey $ToolKey -ManifestCache $ManifestCache)) {
         return $false
     }
     $stateMap = if ($null -ne $StateCache) { $StateCache } else { Get-ToolState -RootDir $RootDir }
     if ($stateMap.ContainsKey($ToolKey)) {
         return [bool]$stateMap[$ToolKey]
     }
-    # 已安裝但尚未寫入 state.json 的舊版升級工具，預設視為啟用
-    return $true
+    return $false
 }
 
 function Get-ToolDependents {
@@ -191,18 +285,20 @@ function Initialize-PortableDirs {
         "data\AppData\Roaming", "data\AppData\Local",
         "data\agy-home", "data\.npm-global", "data\.npm-cache",
         "data\.config", "data\.local\bin", "data\.uv", "data\.uv\python",
-        "data\vscode\user-data\User", "data\vscode\extensions"
+        "data\vscode\user-data\User", "data\vscode\extensions",
+        "data\.config\opencode", "data\.claude", "data\logs",
+        "Models"
     )
     foreach ($d in $dirs) {
         $fullPath = Join-Path $RootDir $d
-        if (-not (Test-Path $fullPath)) {
+        if (-not (Test-Path -LiteralPath $fullPath)) {
             New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
         }
     }
 
     # 建立 AI Agent 共用金鑰設定檔範本（不覆蓋既有檔案）
     $envExample = Join-Path $RootDir "data\agent.env.example"
-    if (-not (Test-Path $envExample)) {
+    if (-not (Test-Path -LiteralPath $envExample)) {
         $sampleContent = @"
 # 將此檔案複製為 agent.env 並填入 API 金鑰
 # 啟動環境且掛載任一 AI Agent 工具時，系統將自動載入以下環境變數至當前終端機工作階段
@@ -219,7 +315,7 @@ function Initialize-PortableDirs {
 function Import-AgentEnvFile {
     param([string]$RootDir)
     $envFile = Join-Path $RootDir "data\agent.env"
-    if (-not (Test-Path $envFile)) { return }
+    if (-not (Test-Path -LiteralPath $envFile)) { return }
 
     foreach ($line in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
         $trimmed = $line.Trim()
@@ -237,124 +333,118 @@ function Import-AgentEnvFile {
 function Get-UvPythonExe {
     param([string]$RootDir)
     $uvPyRoot = Join-Path $RootDir "data\.uv\python"
-    if (-not (Test-Path $uvPyRoot)) { return $null }
+    if (-not (Test-Path -LiteralPath $uvPyRoot)) { return $null }
     return Get-ChildItem -Path $uvPyRoot -Filter "python.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue |
         Sort-Object FullName -Descending |
         Select-Object -First 1
 }
 
-function Initialize-VSCodeConfig {
-    param([string]$RootDir)
-    $vsDataDir     = Join-Path $RootDir "data\vscode"
-    $vsUserDataDir = Join-Path $vsDataDir "user-data"
-    $vsExtDir      = Join-Path $vsDataDir "extensions"
-    $userConfigDir = Join-Path $vsUserDataDir "User"
-
-    foreach ($d in @($vsDataDir, $vsUserDataDir, $vsExtDir, $userConfigDir)) {
-        if (-not (Test-Path $d)) {
-            New-Item -ItemType Directory -Path $d -Force | Out-Null
-        }
-    }
-
-    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-    $argvFile  = Join-Path $userConfigDir "argv.json"
-    if (-not (Test-Path $argvFile)) {
-        $defaultArgv = @"
-{
-    "enable-crash-reporter": false,
-    "locale": "zh-tw"
-}
-"@
-        [System.IO.File]::WriteAllText($argvFile, $defaultArgv, $utf8NoBom)
-    }
-
-    return @{
-        DataDir       = $vsDataDir
-        UserDataDir   = $vsUserDataDir
-        ExtensionsDir = $vsExtDir
-        UserConfigDir = $userConfigDir
-    }
-}
-
-function Sync-AndroidUserHome {
-    param([string]$RootDir)
-    $realHostProfile   = [Environment]::GetFolderPath("UserProfile")
-    $hostAndroidDir    = Join-Path $realHostProfile ".android"
-    $sandboxAndroidDir = Join-Path $RootDir "data\.android"
-
-    if (-not (Test-Path $sandboxAndroidDir)) {
-        New-Item -ItemType Directory -Path $sandboxAndroidDir -Force | Out-Null
-    }
-
-    $needLink = $true
-    if (Test-Path -LiteralPath $hostAndroidDir) {
-        $item = Get-Item -LiteralPath $hostAndroidDir -Force
-        if ($item.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
-            if ($item.Target -contains $sandboxAndroidDir) {
-                $needLink = $false
-            } else {
-                cmd /c rmdir "`"$hostAndroidDir`"" 2>$null | Out-Null
-            }
-        } else {
-            & adb kill-server 2>$null | Out-Null
-            Copy-Item -Path (Join-Path $hostAndroidDir "*") -Destination $sandboxAndroidDir -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item -Path $hostAndroidDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    if ($needLink) {
-        cmd /c mklink /J "`"$hostAndroidDir`"" "`"$sandboxAndroidDir`"" 2>$null | Out-Null
-        if (-not (Test-Path -LiteralPath $hostAndroidDir)) {
-            New-Item -ItemType Directory -Path $hostAndroidDir -Force | Out-Null
-            Copy-Item -Path (Join-Path $sandboxAndroidDir "adbkey*") -Destination $hostAndroidDir -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
 # ==============================================================================
-# 下載、解壓與安裝共用引擎
+# 通用斷點續傳下載引擎
 # ==============================================================================
 
-function Get-CachedPackage {
+function Invoke-ResumableDownload {
+    [CmdletBinding()]
+    [OutputType([string])]
     param(
-        [string]$RootDir,
+        [Parameter(Mandatory)]
         [string]$Url,
+
+        [Parameter(Mandatory)]
+        [string]$DestinationDir,
+
+        [Parameter(Mandatory)]
         [string]$FileName,
-        [string]$DisplayName
+
+        [string]$DisplayName = "",
+
+        [switch]$KeepInCache
     )
-    $cacheDir = Join-Path $RootDir "apps\_cache"
-    if (-not (Test-Path $cacheDir)) {
+
+    if ([string]::IsNullOrWhiteSpace($DisplayName)) {
+        $DisplayName = $FileName
+    }
+
+    $cacheDir  = Join-Path $DestinationDir "_cache"
+    $finalPath = if ($KeepInCache) {
+        Join-Path $cacheDir $FileName
+    } else {
+        Join-Path $DestinationDir $FileName
+    }
+
+    if ($KeepInCache -and (Test-Path -LiteralPath $finalPath) -and ((Get-Item -LiteralPath $finalPath).Length -gt 0)) {
+        Write-Status -Level "CACHE" -Message "找到本地快取 ($FileName)，跳過下載！"
+        return $finalPath
+    }
+
+    if (-not (Test-Path -LiteralPath $cacheDir)) {
         New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
     }
-
-    $pkgFile = Join-Path $cacheDir $FileName
-    $tmpFile = "$pkgFile.tmp"
-
-    if ((Test-Path $pkgFile) -and ((Get-Item $pkgFile).Length -gt 0)) {
-        Write-Status -Level "CACHE" -Message "找到本地快取 ($FileName)，跳過下載！"
-        return $pkgFile
+    if (-not $KeepInCache -and -not (Test-Path -LiteralPath $DestinationDir)) {
+        New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null
     }
 
-    if ((Test-Path $tmpFile) -and ((Get-Item $tmpFile).Length -gt 0)) {
-        $resumeMB = [Math]::Round((Get-Item $tmpFile).Length / 1MB, 2)
+    $tmpFile = Join-Path $cacheDir "$FileName.tmp"
+
+    if ((Test-Path -LiteralPath $tmpFile) -and ((Get-Item -LiteralPath $tmpFile).Length -gt 0)) {
+        $resumeMB = [Math]::Round((Get-Item -LiteralPath $tmpFile).Length / 1MB, 2)
         Write-Status -Level "INFO" -Message "偵測到未完成暫存檔 ($resumeMB MB)，接續下載 $DisplayName..."
     } else {
         Write-Status -Level "INFO" -Message "正在下載 $DisplayName..."
     }
 
     & curl.exe -L -f -C - --progress-bar "$Url" -o "$tmpFile"
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpFile) -or ((Get-Item $tmpFile).Length -eq 0)) {
-        throw "下載 $DisplayName 失敗或中斷（暫存檔已保留，下次執行可接續下載）。"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmpFile) -or ((Get-Item -LiteralPath $tmpFile).Length -eq 0)) {
+        throw "下載 $DisplayName 失敗或中斷（暫存檔已保留於 $tmpFile，下次執行可接續下載）。"
     }
 
-    if (Test-Path $pkgFile) { Remove-Item $pkgFile -Force -ErrorAction SilentlyContinue }
-    Move-Item -Path $tmpFile -Destination $pkgFile -Force
-    return $pkgFile
+    if (Test-Path -LiteralPath $finalPath) {
+        Remove-Item -LiteralPath $finalPath -Force -ErrorAction SilentlyContinue
+    }
+    Move-Item -LiteralPath $tmpFile -Destination $finalPath -Force
+
+    if (-not $KeepInCache -and (Test-Path -LiteralPath $cacheDir)) {
+        $remaining = Get-ChildItem -LiteralPath $cacheDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $remaining) {
+            Remove-Item -LiteralPath $cacheDir -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    return $finalPath
 }
 
+function Get-Portable7Zip {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [string]$RootDir = $env:PORTABLE_DEV_ROOT
+    )
+
+    if ([string]::IsNullOrWhiteSpace($RootDir)) {
+        $RootDir = Split-Path -Parent $PSScriptRoot
+    }
+
+    $appsDir = Join-Path $RootDir "apps"
+    return (Invoke-ResumableDownload `
+        -Url "https://www.7-zip.org/a/7zr.exe" `
+        -DestinationDir $appsDir `
+        -FileName "7zr.exe" `
+        -DisplayName "解壓縮工具 7zr.exe" `
+        -KeepInCache)
+}
+
+# ==============================================================================
+# 通用解壓縮、安全清理與標準安裝原語
+# ==============================================================================
+
 function Clear-ToolDirectory {
-    param([string]$TargetDir)
-    if (-not (Test-Path $TargetDir)) { return }
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$TargetDir
+    )
+
+    if (-not (Test-Path -LiteralPath $TargetDir)) { return }
 
     $item = Get-Item -LiteralPath $TargetDir -Force
     if ($item.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
@@ -364,68 +454,171 @@ function Clear-ToolDirectory {
 
     try {
         cmd /c "attrib -r -s -h `"$TargetDir\*`" /s /d" 2>$null
-        Remove-Item -Path $TargetDir -Recurse -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $TargetDir -Recurse -Force -ErrorAction Stop
     } catch {
         throw "無法清除目標資料夾 [$TargetDir]，請確認該工具的相關視窗或背景程式已完全關閉後再試。"
     }
 }
 
-function Get-7ZipPath {
-    param([string]$RootDir)
-    $cacheDir = Join-Path $RootDir "apps\_cache"
-    if (-not (Test-Path $cacheDir)) {
-        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+function Expand-PortableArchive {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ArchivePath,
+
+        [Parameter(Mandatory)]
+        [string]$DestinationDir,
+
+        [string]$RootDir = $env:PORTABLE_DEV_ROOT
+    )
+
+    if (-not (Test-Path -LiteralPath $ArchivePath)) {
+        throw "找不到指定的壓縮檔: $ArchivePath"
     }
-    $exe = Join-Path $cacheDir "7zr.exe"
-    if (-not (Test-Path $exe) -or ((Get-Item $exe).Length -eq 0)) {
-        $tmpExe = "$exe.tmp"
-        Write-Status -Level "INFO" -Message "正在下載解壓縮工具 7zr.exe..."
-        & curl.exe -L -f -C - --progress-bar "https://www.7-zip.org/a/7zr.exe" -o "$tmpExe"
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpExe) -or ((Get-Item $tmpExe).Length -eq 0)) {
-            throw "下載 7zr.exe 失敗。"
+
+    if (-not (Test-Path -LiteralPath $DestinationDir)) {
+        New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null
+    }
+
+    $lowerPath = $ArchivePath.ToLowerInvariant()
+    if ($lowerPath.EndsWith(".zip")) {
+        Expand-Archive -LiteralPath $ArchivePath -DestinationPath $DestinationDir -Force
+    } elseif ($lowerPath.EndsWith(".7z") -or $lowerPath.EndsWith(".7z.exe")) {
+        $sevenZip = Get-Portable7Zip -RootDir $RootDir
+        & $sevenZip x "$ArchivePath" "-o$DestinationDir" -y | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "使用 7zr.exe 解壓縮 [$ArchivePath] 失敗 (結束代碼: $LASTEXITCODE)"
         }
-        if (Test-Path $exe) { Remove-Item $exe -Force -ErrorAction SilentlyContinue }
-        Move-Item -Path $tmpExe -Destination $exe -Force
+    } else {
+        throw "不支援的壓縮檔格式: $ArchivePath（僅支援 .zip、.7z 與 .7z.exe）"
     }
-    return $exe
 }
 
 function Complete-ToolInstall {
+    [CmdletBinding()]
     param(
+        [Parameter(Mandatory)]
         [string]$RootDir,
-        [string]$DirName,
-        [string]$Version
+
+        [Parameter(Mandatory)]
+        [string]$ToolKey,
+
+        [Parameter(Mandatory)]
+        [string]$Version,
+
+        # 選填：工具安裝變體（例如 llama.cpp 的 "cuda12" / "cuda13" / "vulkan"）
+        [string]$Variant = ""
     )
-    $targetDir = Join-Path $RootDir "apps\$DirName"
-    Set-Content -Path (Join-Path $targetDir "version.txt") -Value $Version -Encoding UTF8
 
-    # 自動將對應工具在 state.json 標記為啟用
-    $toolsCfg = Get-ToolsConfig -RootDir $RootDir
-    foreach ($k in $toolsCfg.Keys) {
-        if ($toolsCfg[$k].Dir -eq $DirName) {
-            Set-ToolState -RootDir $RootDir -ToolKey $k -Enabled $true
-            break
-        }
+    $meta = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
+    $arch = Get-SystemArch
+
+    $manifestPath = Join-Path $RootDir "apps\installed.json"
+    $manifestMap  = Read-JsonData -Path $manifestPath
+    $entry = [ordered]@{
+        Version     = $Version
+        Dir         = $meta.Dir
+        Arch        = $arch
+        InstalledAt = (Get-Date).ToString("o")
     }
+    if (-not [string]::IsNullOrWhiteSpace($Variant)) {
+        $entry["Variant"] = $Variant
+    }
+    $manifestMap[$ToolKey] = [PSCustomObject]$entry
+    Write-JsonData -Path $manifestPath -Data $manifestMap -Depth 4
 
-    Write-Status -Level "OK" -Message "$DirName ($Version) 安裝完成！"
+    Set-ToolState -RootDir $RootDir -ToolKey $ToolKey -Enabled $true
+    $variantText = if (-not [string]::IsNullOrWhiteSpace($Variant)) { " [$Variant]" } else { "" }
+    Write-Status -Level "OK" -Message "$($meta.Dir) ($Version)$variantText 安裝完成！"
 }
 
-function Install-ZipSingleBinary {
+function Remove-InstalledToolRecord {
+    [CmdletBinding()]
     param(
+        [Parameter(Mandatory)]
         [string]$RootDir,
-        [hashtable]$Meta,
-        [string]$ZipPath,
-        [string]$ExeFilter,
-        [string]$TargetExeName = "",
+
+        [Parameter(Mandatory)]
+        [string]$ToolKey
+    )
+
+    $manifestPath = Join-Path $RootDir "apps\installed.json"
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return }
+
+    $manifestMap = Read-JsonData -Path $manifestPath
+    if ($manifestMap.ContainsKey($ToolKey)) {
+        $manifestMap.Remove($ToolKey)
+        Write-JsonData -Path $manifestPath -Data $manifestMap -Depth 4
+    }
+}
+
+function Install-DirectCopyPackage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$RootDir,
+
+        [Parameter(Mandatory)]
+        [string]$ToolKey,
+
+        [Parameter(Mandatory)]
+        [string]$DirName,
+
+        [Parameter(Mandatory)]
+        [string]$SourcePath,
+
+        [Parameter(Mandatory)]
+        [string]$TargetExeName,
+
+        [Parameter(Mandatory)]
         [string]$Version
     )
-    $targetDir = Join-Path $RootDir "apps\$($Meta.Dir)"
-    $tmpDir    = Join-Path $RootDir "apps\_cache\tmp_$($Meta.Dir)_$(Get-Random)"
+
+    if (-not (Test-Path -LiteralPath $SourcePath)) {
+        throw "找不到來源執行檔: $SourcePath"
+    }
+
+    $targetDir = Join-Path $RootDir "apps\$DirName"
+    $destExe   = Join-Path $targetDir $TargetExeName
+
+    Clear-ToolDirectory -TargetDir $targetDir
+    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+    Copy-Item -LiteralPath $SourcePath -Destination $destExe -Force
+    Unblock-File -LiteralPath $destExe -ErrorAction SilentlyContinue
+
+    Complete-ToolInstall -RootDir $RootDir -ToolKey $ToolKey -Version $Version
+}
+
+function Install-SingleBinaryPackage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$RootDir,
+
+        [Parameter(Mandatory)]
+        [string]$ToolKey,
+
+        [Parameter(Mandatory)]
+        [string]$DirName,
+
+        [Parameter(Mandatory)]
+        [string]$ArchivePath,
+
+        [Parameter(Mandatory)]
+        [string]$ExeFilter,
+
+        [string]$TargetExeName = "",
+
+        [Parameter(Mandatory)]
+        [string]$Version
+    )
+
+    $targetDir = Join-Path $RootDir "apps\$DirName"
+    $tmpDir    = Join-Path $RootDir "apps\_cache\tmp_${DirName}_$(Get-Random)"
 
     try {
-        Expand-Archive -Path $ZipPath -DestinationPath $tmpDir -Force
-        $exeItems = @(Get-ChildItem -Path $tmpDir -Filter $ExeFilter -Recurse)
+        Expand-PortableArchive -ArchivePath $ArchivePath -DestinationDir $tmpDir -RootDir $RootDir
+        $exeItems = @(Get-ChildItem -LiteralPath $tmpDir -Filter $ExeFilter -Recurse -File)
         if ($exeItems.Count -eq 0) {
             throw "在壓縮檔中找不到符合 [$ExeFilter] 的執行檔"
         }
@@ -435,48 +628,101 @@ function Install-ZipSingleBinary {
 
         if (-not [string]::IsNullOrWhiteSpace($TargetExeName)) {
             $destExe = Join-Path $targetDir $TargetExeName
-            Move-Item -Path $exeItems[0].FullName -Destination $destExe -Force
-            Unblock-File -Path $destExe -ErrorAction SilentlyContinue
+            Move-Item -LiteralPath $exeItems[0].FullName -Destination $destExe -Force
+            Unblock-File -LiteralPath $destExe -ErrorAction SilentlyContinue
         } else {
             foreach ($item in $exeItems) {
                 $destExe = Join-Path $targetDir $item.Name
-                Move-Item -Path $item.FullName -Destination $destExe -Force
-                Unblock-File -Path $destExe -ErrorAction SilentlyContinue
+                Move-Item -LiteralPath $item.FullName -Destination $destExe -Force
+                Unblock-File -LiteralPath $destExe -ErrorAction SilentlyContinue
             }
         }
     } finally {
-        if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $tmpDir) {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
-    Complete-ToolInstall -RootDir $RootDir -DirName $Meta.Dir -Version $Version
+    Complete-ToolInstall -RootDir $RootDir -ToolKey $ToolKey -Version $Version
 }
 
-function Install-ZipInnerDir {
+function Install-NestedDirPackage {
+    [CmdletBinding()]
     param(
+        [Parameter(Mandatory)]
         [string]$RootDir,
-        [hashtable]$Meta,
-        [string]$ZipPath,
+
+        [Parameter(Mandatory)]
+        [string]$ToolKey,
+
+        [Parameter(Mandatory)]
+        [string]$DirName,
+
+        [Parameter(Mandatory)]
+        [string]$ArchivePath,
+
         [string]$DirFilter = "*",
+
+        [Parameter(Mandatory)]
         [string]$Version
     )
-    $targetDir = Join-Path $RootDir "apps\$($Meta.Dir)"
-    $tmpDir    = Join-Path $RootDir "apps\_cache\tmp_$($Meta.Dir)_$(Get-Random)"
+
+    $targetDir = Join-Path $RootDir "apps\$DirName"
+    $tmpDir    = Join-Path $RootDir "apps\_cache\tmp_${DirName}_$(Get-Random)"
 
     try {
-        Expand-Archive -Path $ZipPath -DestinationPath $tmpDir -Force
-        $innerDir = Get-ChildItem -Path $tmpDir -Directory -Filter $DirFilter | Select-Object -First 1
-        if (-not $innerDir) {
+        Expand-PortableArchive -ArchivePath $ArchivePath -DestinationDir $tmpDir -RootDir $RootDir
+        $innerDir = Get-ChildItem -LiteralPath $tmpDir -Directory -Filter $DirFilter | Select-Object -First 1
+        if ($null -eq $innerDir) {
             throw "在壓縮檔中找不到符合 [$DirFilter] 的內層目錄"
         }
 
         Clear-ToolDirectory -TargetDir $targetDir
-        Move-Item -Path $innerDir.FullName -Destination $targetDir -Force
+        Move-Item -LiteralPath $innerDir.FullName -Destination $targetDir -Force
     } finally {
-        if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $tmpDir) {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
-    Complete-ToolInstall -RootDir $RootDir -DirName $Meta.Dir -Version $Version
+    Complete-ToolInstall -RootDir $RootDir -ToolKey $ToolKey -Version $Version
 }
+
+function Install-DirectArchivePackage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$RootDir,
+
+        [Parameter(Mandatory)]
+        [string]$ToolKey,
+
+        [Parameter(Mandatory)]
+        [string]$DirName,
+
+        [Parameter(Mandatory)]
+        [string]$ArchivePath,
+
+        [Parameter(Mandatory)]
+        [string]$Version,
+
+        [switch]$SkipComplete
+    )
+
+    $targetDir = Join-Path $RootDir "apps\$DirName"
+    Clear-ToolDirectory -TargetDir $targetDir
+
+    Write-Status -Level "INFO" -Message "正在解壓縮 $DirName..."
+    Expand-PortableArchive -ArchivePath $ArchivePath -DestinationDir $targetDir -RootDir $RootDir
+
+    if (-not $SkipComplete) {
+        Complete-ToolInstall -RootDir $RootDir -ToolKey $ToolKey -Version $Version
+    }
+}
+
+# ==============================================================================
+# 宣告式通用查詢與安裝調度器
+# ==============================================================================
 
 function Invoke-ToolInstaller {
     param(
@@ -485,19 +731,135 @@ function Invoke-ToolInstaller {
         [ValidateSet("query", "install")]
         [string]$Mode = "install"
     )
-    $meta       = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
-    $scriptName = if ($meta.Installer) { $meta.Installer } else { $ToolKey }
-    $memFunc    = "Invoke-Installer_$scriptName"
+    $meta = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
 
-    if (Get-Command $memFunc -ErrorAction SilentlyContinue) {
-        return (& $memFunc -RootDir $RootDir -ToolKey $ToolKey -Mode $Mode)
+    # 分支 A：客製化腳本安裝器（git / uv / android / vscode）
+    if (-not [string]::IsNullOrWhiteSpace([string]$meta.Installer)) {
+        $scriptName = [string]$meta.Installer
+        $memFunc    = "Invoke-App_$scriptName"
+
+        if (Get-Command $memFunc -ErrorAction SilentlyContinue) {
+            return (& $memFunc -RootDir $RootDir -ToolKey $ToolKey -Mode $Mode)
+        }
+
+        $installer = Join-Path $RootDir "_src\app_$scriptName.ps1"
+        if (-not (Test-Path -LiteralPath $installer)) {
+            throw "尚未實作安裝模組: app_$scriptName.ps1"
+        }
+        return (& $installer -RootDir $RootDir -ToolKey $ToolKey -Mode $Mode)
     }
 
-    $installer = Join-Path $RootDir "_src\app_$scriptName.ps1"
-    if (-not (Test-Path $installer)) {
-        throw "尚未實作安裝模組: app_$scriptName.ps1"
+    # 分支 B：宣告式通用查詢與安裝引擎（純資料驅動）
+    if ([string]::IsNullOrWhiteSpace([string]$meta.SourceType)) {
+        throw "工具 [$ToolKey] 缺少 Installer 或 SourceType 定義"
     }
-    return (& $installer -RootDir $RootDir -ToolKey $ToolKey -Mode $Mode)
+
+    $sysArch = Get-SystemArch
+    $ver     = ""
+    $url     = ""
+
+    switch ($meta.SourceType) {
+        "AdoptiumApi" {
+            $adoptArch = if ($sysArch -eq "arm64") { "aarch64" } else { "x64" }
+            $apiUrl    = "https://api.adoptium.net/v3/assets/latest/$($meta.MajorVersion)/hotspot?architecture=$adoptArch&image_type=jdk&os=windows&vendor=eclipse"
+            $api       = Invoke-RestMethod -Uri $apiUrl
+            $ver       = [string]$api[0].version.semver
+            $url       = [string]$api[0].binary.package.link
+        }
+        "NodeIndex" {
+            $index = Invoke-RestMethod -Uri "https://nodejs.org/dist/index.json"
+            $lts   = $index | Where-Object { $_.lts -ne $false } | Select-Object -First 1
+            $ver   = ([string]$lts.version).TrimStart('v')
+            $url   = "https://nodejs.org/dist/v$ver/node-v$ver-win-$sysArch.zip"
+        }
+        "JsonManifest" {
+            $manifestUrl = [string]$meta.ManifestUrl
+            if ($meta.PlatformMap -and $meta.PlatformMap.ContainsKey($sysArch)) {
+                $manifestUrl = $manifestUrl.Replace("{PLATFORM}", [string]$meta.PlatformMap[$sysArch])
+            }
+            $manifestUrl = $manifestUrl.Replace("{ARCH}", $sysArch)
+            $manifest    = Invoke-RestMethod -Uri $manifestUrl
+            $ver         = [string]$manifest.version
+            $url         = [string]$manifest.url
+        }
+        "GitHubTag" {
+            $tag = Get-GitHubLatestTag -Repo ([string]$meta.Repo)
+            $ver = if (-not [string]::IsNullOrWhiteSpace([string]$meta.TagStripRegex)) {
+                $tag -replace [string]$meta.TagStripRegex, ''
+            } else {
+                $tag.TrimStart('v')
+            }
+
+            $assetName = ([string]$meta.AssetPattern).Replace("{ARCH}", $sysArch)
+            if ($meta.TargetMap -and $meta.TargetMap.ContainsKey($sysArch)) {
+                $assetName = $assetName.Replace("{TARGET}", [string]$meta.TargetMap[$sysArch])
+            }
+            $url = "https://github.com/$($meta.Repo)/releases/download/$tag/$assetName"
+        }
+        default {
+            throw "不支援的宣告式來源類型: $($meta.SourceType)"
+        }
+    }
+
+    if ($Mode -eq "query") {
+        return @{ Version = $ver; Url = $url }
+    }
+
+    $safeVer = $ver -replace '[:+\\/\s]', '_'
+    $cleanUrlPath = ($url -split '\?')[0].ToLowerInvariant()
+    $ext = if ($cleanUrlPath.EndsWith(".7z.exe")) {
+        ".7z.exe"
+    } elseif ($cleanUrlPath.EndsWith(".exe")) {
+        ".exe"
+    } elseif ($cleanUrlPath.EndsWith(".7z")) {
+        ".7z"
+    } else {
+        ".zip"
+    }
+    $cacheFileName = "$ToolKey-$safeVer-$sysArch$ext"
+
+    $pkgFile = Invoke-ResumableDownload `
+        -Url $url `
+        -DestinationDir (Join-Path $RootDir "apps") `
+        -FileName $cacheFileName `
+        -DisplayName "$($meta.Name) $ver" `
+        -KeepInCache
+
+    switch ($meta.InstallType) {
+        "DirectCopy" {
+            Install-DirectCopyPackage `
+                -RootDir $RootDir `
+                -ToolKey $ToolKey `
+                -DirName $meta.Dir `
+                -SourcePath $pkgFile `
+                -TargetExeName $meta.TargetExeName `
+                -Version $ver
+        }
+        "SingleBinary" {
+            $targetExe = if ($meta.TargetExeName) { [string]$meta.TargetExeName } else { "" }
+            Install-SingleBinaryPackage `
+                -RootDir $RootDir `
+                -ToolKey $ToolKey `
+                -DirName $meta.Dir `
+                -ArchivePath $pkgFile `
+                -ExeFilter $meta.ExeFilter `
+                -TargetExeName $targetExe `
+                -Version $ver
+        }
+        "NestedDir" {
+            $dirFilter = if ($meta.DirFilter) { [string]$meta.DirFilter } else { "*" }
+            Install-NestedDirPackage `
+                -RootDir $RootDir `
+                -ToolKey $ToolKey `
+                -DirName $meta.Dir `
+                -ArchivePath $pkgFile `
+                -DirFilter $dirFilter `
+                -Version $ver
+        }
+        default {
+            throw "不支援的宣告式安裝類型: $($meta.InstallType)"
+        }
+    }
 }
 
 # ==============================================================================
@@ -580,23 +942,16 @@ function Mount-PortableProfile {
     return $mountedTools
 }
 
-function Test-PortableEnvironment {
+function Get-EnvironmentCheckReport {
     param(
         [string]$RootDir,
         [string[]]$MountedToolKeys
     )
-    Clear-Host
-    $div = Get-LineDivider
-    Write-Host $div -ForegroundColor DarkCyan
-    Write-Host " 環境自我檢測報告（僅檢測已啟用掛載項目）" -ForegroundColor Cyan
-    Write-Host $div -ForegroundColor DarkCyan
-
     $toolsCfg = Get-ToolsConfig -RootDir $RootDir
+    $items    = @()
     $hasError = $false
 
-    if (-not $MountedToolKeys -or $MountedToolKeys.Count -eq 0) {
-        Write-Host "  [INFO] 目前未啟用任何可攜式工具，已進入純淨沙盒終端機。" -ForegroundColor Yellow
-    } else {
+    if ($MountedToolKeys -and $MountedToolKeys.Count -gt 0) {
         foreach ($key in $MountedToolKeys) {
             $meta = $toolsCfg[$key]
             if (-not $meta -or -not $meta.VerifyCmd) { continue }
@@ -611,35 +966,232 @@ function Test-PortableEnvironment {
                 $lines  = @($rawOut | Where-Object { $_ -and $_.ToString().Trim() -ne "" })
                 $verOut = if ($key -eq "android") {
                     ($lines | Select-Object -Last 1).ToString().Trim()
+                } elseif ($key -eq "llamacpp") {
+                    $verLines = @($lines | Where-Object { $_.ToString() -match '^\s*version\s*:' })
+                    if ($verLines.Count -gt 0) { $verLines[0].ToString().Trim() }
+                    elseif ($lines.Count -gt 0) { ($lines | Select-Object -Last 1).ToString().Trim() }
+                    else { "（無輸出）" }
                 } else {
                     ($lines | Select-Object -First 1).ToString().Trim()
                 }
-                Write-Host ("  [OK] {0,-10} -> {1}" -f $key.ToUpper(), $verOut) -ForegroundColor Green
+                $items += @{
+                    Key     = $key
+                    Ok      = $true
+                    Message = $verOut
+                }
             } else {
                 $actual = if ($cmdInfo) { $cmdInfo.Source } else { "找不到執行檔" }
-                Write-Host ("  [FAIL] {0,-8} -> 路徑異常 ($actual)" -f $key.ToUpper()) -ForegroundColor Red
+                $items += @{
+                    Key     = $key
+                    Ok      = $false
+                    Message = "路徑異常 ($actual)"
+                }
                 $hasError = $true
             }
         }
     }
 
-    Write-Host $div -ForegroundColor DarkGray
-    Write-Host "  沙盒家目錄    : $env:USERPROFILE" -ForegroundColor Gray
-    if ($env:NPM_CONFIG_PREFIX) {
-        Write-Host "  NPM 全域目錄  : $env:NPM_CONFIG_PREFIX" -ForegroundColor Gray
+    $envSummary = @(
+        @{ Label = "沙盒家目錄"; Value = $env:USERPROFILE }
+    )
+    if (-not [string]::IsNullOrWhiteSpace($env:NPM_CONFIG_PREFIX)) {
+        $envSummary += @{ Label = "NPM 全域目錄"; Value = $env:NPM_CONFIG_PREFIX }
     }
-    if ($env:UV_PYTHON_INSTALL_DIR) {
-        Write-Host "  UV Python目錄 : $env:UV_PYTHON_INSTALL_DIR" -ForegroundColor Gray
+    if (-not [string]::IsNullOrWhiteSpace($env:UV_PYTHON_INSTALL_DIR)) {
+        $envSummary += @{ Label = "UV Python 目錄"; Value = $env:UV_PYTHON_INSTALL_DIR }
     }
-    if ($env:GEMINI_CLI_HOME) {
-        Write-Host "  Agy 設定目錄  : $env:GEMINI_CLI_HOME" -ForegroundColor Gray
+    if (-not [string]::IsNullOrWhiteSpace($env:GEMINI_CLI_HOME)) {
+        $envSummary += @{ Label = "Agy 設定目錄"; Value = $env:GEMINI_CLI_HOME }
     }
-    Write-Host "$div`n" -ForegroundColor DarkCyan
 
-    if ($hasError) {
-        Write-Status -Level "WARN" -Message "偵測到部分工具路徑異常，請檢查上方 [FAIL] 訊息。"
-        Wait-UserPause -Message "<< 按 Enter 鍵繼續啟動（或按 Ctrl+C 中止） >>"
+    return @{
+        Items      = $items
+        EnvSummary = $envSummary
+        HasError   = $hasError
     }
+}
+
+# ==============================================================================
+# 本地端 AI 模型設定 (Models\models.json)
+# ==============================================================================
+
+function ConvertTo-PlainData {
+    # 將 ConvertFrom-Json 產生的 PSCustomObject 遞迴轉為 Hashtable / 陣列，便於讀改寫
+    param($InputObject)
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [string] -or $InputObject.GetType().IsPrimitive -or $InputObject -is [decimal]) {
+        return $InputObject
+    }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $h = @{}
+        foreach ($k in $InputObject.Keys) { $h[[string]$k] = ConvertTo-PlainData $InputObject[$k] }
+        return $h
+    }
+    if ($InputObject -is [PSCustomObject]) {
+        $h = @{}
+        foreach ($prop in $InputObject.PSObject.Properties) { $h[$prop.Name] = ConvertTo-PlainData $prop.Value }
+        return $h
+    }
+    if ($InputObject -is [System.Collections.IEnumerable]) {
+        $list = New-Object System.Collections.ArrayList
+        foreach ($item in $InputObject) { [void]$list.Add((ConvertTo-PlainData $item)) }
+        return ,($list.ToArray())
+    }
+    return $InputObject
+}
+
+function Get-ModelsDir {
+    param([string]$RootDir)
+    return (Join-Path $RootDir "Models")
+}
+
+function Get-VramProfile {
+    param(
+        [string]$RootDir,
+        [string]$ProfileKey
+    )
+    $profiles = (Get-AppConfig -RootDir $RootDir).VramProfiles
+    if ($profiles -and $profiles.ContainsKey($ProfileKey)) { return $profiles[$ProfileKey] }
+    $defKey = (Get-AppConfig -RootDir $RootDir).AiRuntime.DefaultProfile
+    return $profiles[$defKey]
+}
+
+function Get-VramProfileKeys {
+    param([string]$RootDir)
+    $profiles = (Get-AppConfig -RootDir $RootDir).VramProfiles
+    return @($profiles.Keys | Sort-Object { $profiles[$_].Order })
+}
+
+function Initialize-ModelsConfig {
+    # 確保 Models\ 與 models.json 存在（偵測不到時由 sys_tools.psd1 預設值初始化），回傳 models.json 路徑
+    param([string]$RootDir)
+
+    $modelsDir = Get-ModelsDir -RootDir $RootDir
+    if (-not (Test-Path -LiteralPath $modelsDir)) {
+        New-Item -ItemType Directory -Path $modelsDir -Force | Out-Null
+    }
+    $cfgPath = Join-Path $modelsDir "models.json"
+
+    if (Test-Path -LiteralPath $cfgPath) {
+        $existing = Read-JsonData -Path $cfgPath
+        if ($existing.Count -gt 0 -and $existing.ContainsKey("Models")) { return $cfgPath }
+        # 檔案損毀或格式異常：備份後以預設值重建
+        $bakPath = "$cfgPath.bak-$((Get-Date).ToString('yyyyMMdd-HHmmss'))"
+        try { Move-Item -LiteralPath $cfgPath -Destination $bakPath -Force } catch {}
+    }
+
+    $appCfg  = Get-AppConfig -RootDir $RootDir
+    $rt      = $appCfg.AiRuntime
+    $profile = Get-VramProfile -RootDir $RootDir -ProfileKey $rt.DefaultProfile
+
+    $modelList = @()
+    foreach ($m in $appCfg.DefaultModels) {
+        $modelList += [PSCustomObject]@{
+            Id       = [string]$m.Id
+            Name     = [string]$m.Name
+            Desc     = [string]$m.Desc
+            FileName = [string]$m.FileName
+            Url      = [string]$m.Url
+        }
+    }
+
+    $data = @{
+        ActiveModelId    = ""
+        ActiveProfileKey = [string]$rt.DefaultProfile
+        ServerConfig     = [PSCustomObject]@{
+            Host          = [string]$rt.Host
+            PreferredPort = [int]$rt.PreferredPort
+            GpuLayers     = [int]$profile.GpuLayers
+            CtxSize       = [int]$profile.CtxSize
+            FlashAttn     = [string]$profile.FlashAttn
+            CacheTypeK    = [string]$profile.CacheTypeK
+            CacheTypeV    = [string]$profile.CacheTypeV
+            Parallel      = [int]$profile.Parallel
+            Temp          = [double]$profile.Temp
+        }
+        Models           = $modelList
+    }
+    Write-JsonData -Path $cfgPath -Data $data -Depth 5
+    return $cfgPath
+}
+
+function Get-ModelsConfig {
+    # 讀取並正規化 models.json，回傳純 Hashtable（缺漏欄位以預設檔位補齊）
+    param([string]$RootDir)
+
+    $cfgPath = Initialize-ModelsConfig -RootDir $RootDir
+    $raw     = ConvertTo-PlainData (Read-JsonData -Path $cfgPath)
+    $appCfg  = Get-AppConfig -RootDir $RootDir
+    $rt      = $appCfg.AiRuntime
+
+    $profileKey = [string]$raw["ActiveProfileKey"]
+    if (-not $appCfg.VramProfiles.ContainsKey($profileKey)) { $profileKey = [string]$rt.DefaultProfile }
+    $profile = $appCfg.VramProfiles[$profileKey]
+
+    $srv = if ($raw["ServerConfig"] -is [hashtable]) { $raw["ServerConfig"] } else { @{} }
+    $defaults = @{
+        Host          = [string]$rt.Host
+        PreferredPort = [int]$rt.PreferredPort
+        GpuLayers     = [int]$profile.GpuLayers
+        CtxSize       = [int]$profile.CtxSize
+        FlashAttn     = [string]$profile.FlashAttn
+        CacheTypeK    = [string]$profile.CacheTypeK
+        CacheTypeV    = [string]$profile.CacheTypeV
+        Parallel      = [int]$profile.Parallel
+        Temp          = [double]$profile.Temp
+    }
+    foreach ($k in $defaults.Keys) {
+        if (-not $srv.ContainsKey($k) -or $null -eq $srv[$k] -or [string]::IsNullOrWhiteSpace([string]$srv[$k])) {
+            $srv[$k] = $defaults[$k]
+        }
+    }
+
+    $models = @()
+    if ($raw["Models"] -is [System.Collections.IEnumerable] -and $raw["Models"] -isnot [string]) {
+        foreach ($m in $raw["Models"]) {
+            if ($m -is [hashtable] -and -not [string]::IsNullOrWhiteSpace([string]$m["Id"])) {
+                $models += @{
+                    Id       = [string]$m["Id"]
+                    Name     = [string]$m["Name"]
+                    Desc     = [string]$m["Desc"]
+                    FileName = [string]$m["FileName"]
+                    Url      = [string]$m["Url"]
+                }
+            }
+        }
+    }
+
+    return @{
+        ActiveModelId    = [string]$raw["ActiveModelId"]
+        ActiveProfileKey = $profileKey
+        ServerConfig     = $srv
+        Models           = $models
+    }
+}
+
+function Save-ModelsConfig {
+    param(
+        [string]$RootDir,
+        [hashtable]$Config
+    )
+    $cfgPath = Join-Path (Get-ModelsDir -RootDir $RootDir) "models.json"
+    $modelList = @()
+    foreach ($m in $Config.Models) {
+        $modelList += [PSCustomObject]@{
+            Id       = [string]$m.Id
+            Name     = [string]$m.Name
+            Desc     = [string]$m.Desc
+            FileName = [string]$m.FileName
+            Url      = [string]$m.Url
+        }
+    }
+    $data = @{
+        ActiveModelId    = [string]$Config.ActiveModelId
+        ActiveProfileKey = [string]$Config.ActiveProfileKey
+        ServerConfig     = [PSCustomObject]$Config.ServerConfig
+        Models           = $modelList
+    }
+    Write-JsonData -Path $cfgPath -Data $data -Depth 5
 }
 
 function Get-GitHubLatestTag {
@@ -681,4 +1233,20 @@ function Get-ToolFilterDefinitions {
     return $filters
 }
 
-Export-ModuleMember -Function Restore-BaseEnvironment, Get-SystemArch, Get-AppConfig, Get-AppVersion, Get-ToolsConfig, Get-ToolMeta, Get-ToolState, Save-ToolState, Set-ToolState, Test-ToolInstalled, Test-ToolEnabled, Get-ToolDependents, Set-SandboxEnvironment, Initialize-PortableDirs, Import-AgentEnvFile, Get-UvPythonExe, Initialize-VSCodeConfig, Sync-AndroidUserHome, Get-CachedPackage, Clear-ToolDirectory, Get-7ZipPath, Complete-ToolInstall, Install-ZipSingleBinary, Install-ZipInnerDir, Invoke-ToolInstaller, Mount-PortableProfile, Test-PortableEnvironment, Get-GitHubLatestTag, Get-ToolFilterDefinitions
+if ($MyInvocation.MyCommand.ScriptBlock.Module) {
+    $exports = @(
+        "Restore-BaseEnvironment", "Get-SystemArch", "Get-AppConfig", "Get-AppVersion", "Get-ToolsConfig", "Get-ToolMeta",
+        "Read-JsonData", "Write-JsonData",
+        "Get-InstalledManifest", "Get-InstalledToolVersion", "Get-InstalledToolVariant", "Get-ToolState", "Save-ToolState", "Set-ToolState",
+        "Test-ToolInstalled", "Test-ToolEnabled", "Get-ToolDependents",
+        "Set-SandboxEnvironment", "Initialize-PortableDirs", "Import-AgentEnvFile", "Get-UvPythonExe",
+        "Invoke-ResumableDownload", "Get-Portable7Zip",
+        "Clear-ToolDirectory", "Expand-PortableArchive", "Complete-ToolInstall", "Remove-InstalledToolRecord",
+        "Install-DirectCopyPackage", "Install-SingleBinaryPackage", "Install-NestedDirPackage", "Install-DirectArchivePackage",
+        "Invoke-ToolInstaller", "Mount-PortableProfile", "Get-EnvironmentCheckReport", "Get-GitHubLatestTag", "Get-ToolFilterDefinitions",
+        "ConvertTo-PlainData", "Get-ModelsDir", "Get-VramProfile", "Get-VramProfileKeys",
+        "Initialize-ModelsConfig", "Get-ModelsConfig", "Save-ModelsConfig"
+    )
+    Export-ModuleMember -Function $exports
+}
+

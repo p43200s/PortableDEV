@@ -1,16 +1,22 @@
-﻿$ErrorActionPreference = "Stop"
+﻿# ==============================================================================
+# dev_code_dump.ps1 - 專案目錄結構與原始碼快照匯出工具
+# ==============================================================================
+
+$ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $PSScriptRoot
 $srcDir  = $PSScriptRoot
 
-Import-Module (Join-Path $srcDir "ui_core.psm1") -Force
-Import-Module (Join-Path $srcDir "sys_core.psm1") -Force
-
-$verTag     = (Get-AppConfig -RootDir $RootDir).AppVer
+# 直接以 UTF-8 解析 sys_tools.psd1 取得最新版本號（不載入 sys_core / ui_toolkit 模組，
+# 避免沿用終端機工作階段中的舊模組或快取，也不受原始碼是否帶 BOM 影響）
+$psdRaw     = Get-Content -LiteralPath (Join-Path $srcDir "sys_tools.psd1") -Raw -Encoding UTF8
+$psdAst     = [System.Management.Automation.Language.Parser]::ParseInput($psdRaw, [ref]$null, [ref]$null)
+$verTag     = $psdAst.Find({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $false).SafeGetValue().AppVer
+if ([string]::IsNullOrWhiteSpace($verTag)) { throw "無法從 sys_tools.psd1 取得 AppVer" }
 $outputFile = "PortableDEV_${verTag}.txt"
 $outputPath = Join-Path $RootDir $outputFile
 
-$excludeDirs = @("apps", "data", "workspace", ".git", ".github")
-$includeExts = @(".bat", ".ps1", ".psm1", ".psd1", ".md")
+$excludeDirs = @("apps", "data", "workspace", "Models", ".git", ".github")
+$includeExts = @(".bat", ".ps1", ".psm1", ".psd1")
 
 function Get-ProjectFiles ([string]$Dir) {
     foreach ($item in (Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
@@ -60,4 +66,4 @@ $lines = @(
 )
 
 [System.IO.File]::WriteAllLines($outputPath, $lines, (New-Object System.Text.UTF8Encoding $false))
-Write-Status -Level "OK" -Message "匯出完成：$outputFile"
+Write-Host "  [ OK ] 匯出完成：$outputFile" -ForegroundColor Green

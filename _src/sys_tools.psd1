@@ -1,6 +1,6 @@
 ﻿@{
     AppName = "可攜式開發環境啟動器"
-    AppVer  = "0.4.2"
+    AppVer  = "0.5.0"
 
     # 定義分類顯示名稱與篩選循環順序
     Categories = @{
@@ -15,6 +15,8 @@
             Category    = "Core"
             Order       = 10
             Name        = "Portable Git"
+            Desc        = "分散式版本控制系統與 Git Bash / Unix 常用指令集"
+            Installer   = "git"
             Dir         = "PortableGit"
             RequiredFor = @("VSCode", "Shell", "Android")
             DependsOn   = @()
@@ -25,9 +27,11 @@
             Category     = "Runtime"
             Order        = 20
             Name         = "OpenJDK 17 (Adoptium)"
-            Installer    = "jdk"
-            Dir          = "OpenJDK17"
+            Desc         = "Java 17 LTS 開發套件（Android CLI 與舊版專案專用執行環境）"
+            SourceType   = "AdoptiumApi"
             MajorVersion = 17
+            InstallType  = "NestedDir"
+            Dir          = "OpenJDK17"
             RequiredFor  = @("Android")
             DependsOn    = @()
             Paths        = @("bin")
@@ -38,9 +42,11 @@
             Category     = "Runtime"
             Order        = 30
             Name         = "OpenJDK 25 (Adoptium)"
-            Installer    = "jdk"
-            Dir          = "OpenJDK25"
+            Desc         = "最新 Java 25 開發套件（預設掛載於 VS Code、CMD 與 PowerShell）"
+            SourceType   = "AdoptiumApi"
             MajorVersion = 25
+            InstallType  = "NestedDir"
+            Dir          = "OpenJDK25"
             RequiredFor  = @("VSCode", "Shell")
             DependsOn    = @()
             Paths        = @("bin")
@@ -51,6 +57,8 @@
             Category    = "Runtime"
             Order       = 40
             Name        = "uv (Python Manager)"
+            Desc        = "Rust 打造的高速 Python 套件與虛擬環境管理器（含受管 Python）"
+            Installer   = "uv"
             Dir         = "UV"
             RequiredFor = @("VSCode", "Shell", "Android")
             DependsOn   = @()
@@ -68,6 +76,10 @@
             Category    = "Runtime"
             Order       = 50
             Name        = "Node.js LTS"
+            Desc        = "JavaScript / TypeScript 執行環境與 npm 全域套件管理工具"
+            SourceType  = "NodeIndex"
+            InstallType = "NestedDir"
+            DirFilter   = "node-*"
             Dir         = "NodeJS"
             RequiredFor = @("VSCode", "Shell")
             DependsOn   = @()
@@ -79,10 +91,25 @@
             }
             VerifyCmd   = "node -v"
         }
+        llamacpp = @{
+            Category    = "Runtime"
+            Order       = 55
+            Name        = "llama.cpp"
+            Desc        = "本地端 LLM 推論引擎 llama-server（CUDA 12 / CUDA 13 / Vulkan 三種後端擇一，由 [M] 本地端 AI 管理中心控制啟停）"
+            Installer   = "llamacpp"
+            Dir         = "LlamaCpp"
+            RequiredFor = @()
+            DependsOn   = @()
+            Paths       = @("")
+            Env         = @{}
+            VerifyCmd   = "llama-server --version"
+        }
         android = @{
             Category    = "Editor"
             Order       = 60
             Name        = "Android CLI"
+            Desc        = "Android SDK 命令列工具組、sdkmanager 與 ADB / Fastboot 除錯工具"
+            Installer   = "android"
             Dir         = "Android"
             RequiredFor = @("Android")
             DependsOn   = @("jdk17")
@@ -99,6 +126,8 @@
             Category    = "Editor"
             Order       = 70
             Name        = "VS Code"
+            Desc        = "可攜式程式碼編輯器（預裝繁體中文語系與 Python 擴充套件）"
+            Installer   = "vscode"
             Dir         = "VSCode"
             RequiredFor = @("VSCode")
             DependsOn   = @()
@@ -107,37 +136,145 @@
             VerifyCmd   = "code --version"
         }
         agy = @{
-            Category    = "Agent"
-            Order       = 80
-            Name        = "Antigravity CLI"
-            Dir         = "Antigravity"
-            RequiredFor = @("VSCode", "Shell")
-            DependsOn   = @()
-            Paths       = @("")
-            Env         = @{ GEMINI_CLI_HOME = "{DATA}\agy-home" }
-            VerifyCmd   = "agy --version"
+            Category      = "Agent"
+            Order         = 80
+            Name          = "Antigravity CLI"
+            Desc          = "Google Gemini 終端機 AI 程式碼助手（設定獨立儲存於 data\agy-home）"
+            SourceType    = "JsonManifest"
+            ManifestUrl   = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{PLATFORM}.json"
+            PlatformMap   = @{ x64 = "windows_amd64"; arm64 = "windows_arm64" }
+            InstallType   = "DirectCopy"
+            TargetExeName = "agy.exe"
+            Dir           = "Antigravity"
+            RequiredFor   = @("VSCode", "Shell")
+            DependsOn     = @()
+            Paths         = @("")
+            Env           = @{ GEMINI_CLI_HOME = "{DATA}\agy-home" }
+            VerifyCmd     = "agy --version"
         }
         codex = @{
+            Category      = "Agent"
+            Order         = 90
+            Name          = "OpenAI Codex CLI"
+            Desc          = "OpenAI 官方命令列 AI 程式開發與自動化代理工具"
+            SourceType    = "GitHubTag"
+            Repo          = "openai/codex"
+            TagStripRegex = "^(rust-)?v"
+            AssetPattern  = "codex-{TARGET}.exe.zip"
+            TargetMap     = @{ x64 = "x86_64-pc-windows-msvc"; arm64 = "aarch64-pc-windows-msvc" }
+            InstallType   = "SingleBinary"
+            ExeFilter     = "codex*.exe"
+            TargetExeName = "codex.exe"
+            Dir           = "Codex"
+            RequiredFor   = @("VSCode", "Shell")
+            DependsOn     = @()
+            Paths         = @("")
+            Env           = @{}
+            VerifyCmd     = "codex -V"
+        }
+        claude = @{
             Category    = "Agent"
-            Order       = 90
-            Name        = "OpenAI Codex CLI"
-            Dir         = "Codex"
+            Order       = 95
+            Name        = "Claude Code"
+            Desc        = "Anthropic 官方終端機 AI 程式開發代理（原生執行檔免 Node.js；登入與設定儲存於 data\.claude）"
+            Installer   = "claude"
+            Dir         = "ClaudeCode"
             RequiredFor = @("VSCode", "Shell")
             DependsOn   = @()
             Paths       = @("")
-            Env         = @{}
-            VerifyCmd   = "codex -V"
+            Env         = @{
+                DISABLE_AUTOUPDATER         = "1"
+                DISABLE_INSTALLATION_CHECKS = "1"
+                CLAUDE_CODE_GIT_BASH_PATH   = "{DATA}\..\apps\PortableGit\bin\bash.exe"
+            }
+            VerifyCmd   = "claude --version"
         }
         opencode = @{
-            Category    = "Agent"
-            Order       = 100
-            Name        = "OpenCode"
-            Dir         = "OpenCode"
-            RequiredFor = @("VSCode", "Shell")
-            DependsOn   = @()
-            Paths       = @("")
-            Env         = @{}
-            VerifyCmd   = "opencode --version"
+            Category      = "Agent"
+            Order         = 100
+            Name          = "OpenCode"
+            Desc          = "開源多模型支援的終端機 AI 程式設計代理（TUI 互動介面）"
+            SourceType    = "GitHubTag"
+            Repo          = "anomalyco/opencode"
+            TagStripRegex = "^v"
+            AssetPattern  = "opencode-windows-{ARCH}.zip"
+            InstallType   = "SingleBinary"
+            ExeFilter     = "opencode*.exe"
+            TargetExeName = "opencode.exe"
+            Dir           = "OpenCode"
+            RequiredFor   = @("VSCode", "Shell")
+            DependsOn     = @()
+            Paths         = @("")
+            Env           = @{ XDG_CONFIG_HOME = "{DATA}\.config" }
+            VerifyCmd     = "opencode --version"
         }
     }
+
+    # ==========================================================================
+    # 本地端 AI（llama.cpp）預設設定 —— Models\models.json 偵測不到時由此初始化
+    # ==========================================================================
+    AiRuntime = @{
+        Host             = "127.0.0.1"
+        PreferredPort    = 8080
+        PortScanRange    = 50
+        ApiKey           = "sk-local-portabledev"
+        DefaultProfile   = "8_16G"
+        HealthTimeoutSec = 240
+    }
+
+    # 四檔硬體 VRAM 預設集（Key 為 models.json 的 ActiveProfileKey）
+    VramProfiles = @{
+        "8G" = @{
+            Order = 10; Label = "8G"
+            GpuLayers = 24; CtxSize = 16384; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.2
+            Desc = "8GB VRAM 顯卡（如 RTX 4060 / 3070）：部分卸載、16K 上下文；MoE 模型採混合推論"
+        }
+        "8_16G" = @{
+            Order = 20; Label = "8~16G"
+            GpuLayers = 99; CtxSize = 24576; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.2
+            Desc = "12~16GB VRAM 顯卡（如 RTX 4070 / 4060 Ti 16G / 4080）：全顯卡加速、24K 上下文（主力甜蜜點）"
+        }
+        "16_24G" = @{
+            Order = 30; Label = "16~24G"
+            GpuLayers = 99; CtxSize = 32768; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.2
+            Desc = "20~24GB VRAM 顯卡（如 RTX 3090 / 4090 / 7900 XTX）：全顯卡加速、32K 上下文"
+        }
+        "GT_24G" = @{
+            Order = 40; Label = "大於 24G"
+            GpuLayers = 99; CtxSize = 65536; FlashAttn = "on"; CacheTypeK = "f16"; CacheTypeV = "f16"; Parallel = 1; Temp = 0.2
+            Desc = "32GB+ 專業卡或雙卡環境：無損 f16 KV 快取、64K 超長上下文"
+        }
+    }
+
+    # 預設推薦 GGUF 模型（Q4_K_M 量化；Url 為 Hugging Face 直連網址）
+    DefaultModels = @(
+        @{
+            Id       = "gemma4-26b-a4b"
+            Name     = "Gemma 4 26B A4B (Q4_K_M)"
+            Desc     = "Google 最新 MoE 架構（總參 26B、激活 4B），推理速度極快且邏輯嚴謹（約 16.6GB，Unsloth UD-Q4_K_M 動態量化）"
+            FileName = "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+            Url      = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+        }
+        @{
+            Id       = "qwen3-coder-30b-a3b"
+            Name     = "Qwen3-Coder-30B-A3B (Q4_K_M)"
+            Desc     = "阿里雲專為程式設計打造的 MoE 程式碼模型（總參 30B、激活 3B），工具呼叫表現極佳（約 18.6GB）"
+            FileName = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+            Url      = "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+        }
+        @{
+            Id       = "deepseek-r1-distill-qwen-7b"
+            Name     = "DeepSeek-R1-Distill-Qwen-7B (Q4_K_M)"
+            Desc     = "具備深度思維鏈（CoT）推理能力的輕量模型（約 4.7GB），適合 8G 顯卡全載入除錯"
+            FileName = "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf"
+            Url      = "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf"
+        }
+        @{
+            Id       = "devstral-small-24b"
+            Name     = "Devstral-Small 24B (Q4_K_M)"
+            Desc     = "Mistral 專為 SWE-Agent 訓練的軟體工程代理模型（Devstral Small 2，約 14.3GB），與 OpenCode 工具鏈相容性高"
+            FileName = "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
+            Url      = "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
+        }
+    )
 }

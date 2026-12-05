@@ -5,12 +5,6 @@
 $ErrorActionPreference = "Stop"
 $RootDir = if ($env:PORTABLE_DEV_ROOT) { $env:PORTABLE_DEV_ROOT } else { Split-Path -Parent $PSScriptRoot }
 
-# <DEV_ONLY_START>
-if (-not (Get-Module -Name "ui_core"))             { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
-if (-not (Get-Module -Name "ui_multiselect_menu")) { Import-Module (Join-Path $PSScriptRoot "ui_multiselect_menu.psm1") -Global }
-if (-not (Get-Module -Name "sys_core"))            { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
-# <DEV_ONLY_END>
-
 Initialize-PortableDirs -RootDir $RootDir
 
 $toolsCfg    = Get-ToolsConfig -RootDir $RootDir
@@ -23,22 +17,18 @@ $orderedKeys = @($toolsCfg.Keys | Sort-Object { if ($toolsCfg[$_].Order) { $tool
 function Get-VersionCache {
     param([string]$RootDir)
     $cacheFile = Join-Path $RootDir "data\version_cache.json"
+    $rawMap    = Read-JsonData -Path $cacheFile
     $result    = @{}
-    if (Test-Path $cacheFile) {
-        try {
-            $obj = Get-Content -LiteralPath $cacheFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($obj) {
-                foreach ($prop in $obj.PSObject.Properties) {
-                    $val = $prop.Value
-                    if ($val.Version -and $val.CheckedAt) {
-                        $elapsed = ((Get-Date) - [DateTime]::Parse($val.CheckedAt)).TotalMinutes
-                        if ($elapsed -lt 30) {
-                            $result[$prop.Name] = [string]$val.Version
-                        }
-                    }
+    foreach ($k in $rawMap.Keys) {
+        $val = $rawMap[$k]
+        if ($val -and $val.Version -and $val.CheckedAt) {
+            try {
+                $elapsed = ((Get-Date) - [DateTime]::Parse([string]$val.CheckedAt)).TotalMinutes
+                if ($elapsed -lt 30) {
+                    $result[$k] = [string]$val.Version
                 }
-            }
-        } catch {}
+            } catch {}
+        }
     }
     return $result
 }
@@ -48,12 +38,10 @@ function Save-VersionCache {
         [string]$RootDir,
         [hashtable]$VersionMap
     )
-    $dataDir = Join-Path $RootDir "data"
-    if (-not (Test-Path $dataDir)) { New-Item -ItemType Directory -Path $dataDir -Force | Out-Null }
-    $cacheFile = Join-Path $dataDir "version_cache.json"
+    $cacheFile = Join-Path $RootDir "data\version_cache.json"
     $nowStr    = (Get-Date).ToString("o")
-    $ordered   = [ordered]@{}
-    foreach ($k in ($VersionMap.Keys | Sort-Object)) {
+    $ordered   = @{}
+    foreach ($k in $VersionMap.Keys) {
         $ver = $VersionMap[$k]
         if (-not [string]::IsNullOrWhiteSpace($ver) -and $ver -notin @("查詢失敗", "API達上限", "待實作")) {
             $ordered[$k] = [PSCustomObject]@{
@@ -62,8 +50,7 @@ function Save-VersionCache {
             }
         }
     }
-    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($cacheFile, ([PSCustomObject]$ordered | ConvertTo-Json -Depth 3), $utf8NoBom)
+    Write-JsonData -Path $cacheFile -Data $ordered -Depth 3
 }
 
 function Invoke-QuerySingleToolVersion {
@@ -178,16 +165,17 @@ function Invoke-ToolInstallBatch {
     Clear-Host
     Show-Header -Subtitle "安裝／更新可攜式工具" -RootDir $RootDir
 
+    $total = $TargetRecords.Count
+    $idx   = 0
     foreach ($t in $TargetRecords) {
-        Write-Host ""
-        Write-Status -Level "STEP" -Message "正在處理: $($t.Name)"
+        $idx++
+        Write-StepBanner -Current $idx -Total $total -Title $t.Name -ActionLabel "正在處理"
         try {
-            $meta = $toolsCfg[$t.Key]
             Invoke-ToolInstaller -RootDir $RootDir -ToolKey $t.Key -Mode "install" | Out-Null
 
-            $verFile = Join-Path $RootDir "apps\$($meta.Dir)\version.txt"
-            if (Test-Path $verFile) {
-                $VersionCache[$t.Key] = (Get-Content $verFile -First 1).Trim()
+            $installedVer = Get-InstalledToolVersion -RootDir $RootDir -ToolKey $t.Key
+            if (-not [string]::IsNullOrWhiteSpace($installedVer)) {
+                $VersionCache[$t.Key] = $installedVer
             }
         } catch {
             Write-Status -Level "ERR" -Message "$($t.Name) 處理失敗: $($_.Exception.Message)"
@@ -219,6 +207,11 @@ function Invoke-ToolToggleBatch {
             if ($activeDeps.Count -gt 0) {
                 $depNames = ($activeDeps | ForEach-Object { $toolsCfg[$_].Name }) -join "、"
                 Write-Status -Level "WARN" -Message "注意：$depNames 依賴 $($t.Name)，停用後可能導致相關功能無法啟動。"
+            }
+            if ($t.Key -eq "llamacpp" -and (Get-Command "Stop-LlamaServerBackground" -ErrorAction SilentlyContinue)) {
+                if ((Stop-LlamaServerBackground -RootDir $RootDir -Quiet) -gt 0) {
+                    Write-Status -Level "INFO" -Message "已先停止 llama-server 背景服務。"
+                }
             }
             Set-ToolState -RootDir $RootDir -ToolKey $t.Key -Enabled $false
             Write-Status -Level "OK" -Message "已停用: $($t.Name)"
@@ -279,7 +272,13 @@ function Invoke-ToolRemoveBatch {
         try {
             $meta      = $toolsCfg[$t.Key]
             $targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
+            if ($t.Key -eq "llamacpp" -and (Get-Command "Stop-LlamaServerBackground" -ErrorAction SilentlyContinue)) {
+                if ((Stop-LlamaServerBackground -RootDir $RootDir -Quiet) -gt 0) {
+                    Write-Status -Level "INFO" -Message "已先停止 llama-server 背景服務以解除檔案鎖定。"
+                }
+            }
             Clear-ToolDirectory -TargetDir $targetDir
+            Remove-InstalledToolRecord -RootDir $RootDir -ToolKey $t.Key
             if ($stateMap.ContainsKey($t.Key)) {
                 $stateMap.Remove($t.Key)
             }
@@ -302,17 +301,18 @@ $global:PortableFilterIdx = 0
 
 function Get-ToolRecordsSnapshot {
     param([hashtable]$ActiveFilter)
-    $stateCache = Get-ToolState -RootDir $RootDir
-    $allRecords = @()
+    $stateCache    = Get-ToolState -RootDir $RootDir
+    $manifestCache = Get-InstalledManifest -RootDir $RootDir
+    $allRecords    = @()
 
     foreach ($key in $orderedKeys) {
         $meta        = $toolsCfg[$key]
-        $isInstalled = Test-ToolInstalled -RootDir $RootDir -ToolKey $key
-        $isEnabled   = if ($isInstalled) { Test-ToolEnabled -RootDir $RootDir -ToolKey $key -StateCache $stateCache } else { $false }
+        $isInstalled = Test-ToolInstalled -RootDir $RootDir -ToolKey $key -ManifestCache $manifestCache
+        $isEnabled   = if ($isInstalled) { Test-ToolEnabled -RootDir $RootDir -ToolKey $key -StateCache $stateCache -ManifestCache $manifestCache } else { $false }
 
-        $verFile  = Join-Path $RootDir "apps\$($meta.Dir)\version.txt"
+        $verStr = if ($isInstalled) { Get-InstalledToolVersion -RootDir $RootDir -ToolKey $key -ManifestCache $manifestCache } else { $null }
         $localVer = if ($isInstalled) {
-            if (Test-Path $verFile) { (Get-Content $verFile -First 1).Trim() } else { "已安裝" }
+            if (-not [string]::IsNullOrWhiteSpace($verStr)) { $verStr } else { "已安裝" }
         } else {
             "-"
         }
@@ -343,8 +343,9 @@ function Get-ToolRecordsSnapshot {
             $statusColor = "Green"
         }
 
-        $depText = if ($meta.DependsOn -and $meta.DependsOn.Count -gt 0) { " │ 依賴: $($meta.DependsOn -join ', ')" } else { "" }
-        $descStr = "$($meta.Name) (apps\$($meta.Dir))$depText  [熱鍵: T 切換啟用 / Delete 移除]"
+        $baseDesc = if (-not [string]::IsNullOrWhiteSpace([string]$meta.Desc)) { [string]$meta.Desc } else { "$($meta.Name) (apps\$($meta.Dir))" }
+        $depText  = if ($meta.DependsOn -and $meta.DependsOn.Count -gt 0) { " │ 依賴: $($meta.DependsOn -join ', ')" } else { "" }
+        $descStr  = "$baseDesc$depText"
 
         $allRecords += [PSCustomObject]@{
             Key         = $key
@@ -529,3 +530,4 @@ while ($true) {
 
     if ($null -eq $navResult) { return }
 }
+

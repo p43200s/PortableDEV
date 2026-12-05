@@ -116,15 +116,13 @@ function Invoke-SelfUpdateCheck {
     }
 
     $targetDir = if ($isPackedBat) { Split-Path -Parent $env:PORTABLE_DEV_FILE } else { $RootDir }
-    $outPath   = Join-Path $targetDir $asset.name
-    $tmpPath   = "$outPath.tmp"
 
-    Write-Status -Level "INFO" -Message "正在下載 $($asset.name)..."
-    & curl.exe -L -f -C - --progress-bar "$($asset.browser_download_url)" -o "$tmpPath"
-
-    if ($LASTEXITCODE -eq 0 -and (Test-Path $tmpPath) -and ((Get-Item $tmpPath).Length -gt 0)) {
-        if (Test-Path $outPath) { Remove-Item $outPath -Force -ErrorAction SilentlyContinue }
-        Move-Item -Path $tmpPath -Destination $outPath -Force
+    try {
+        $outPath = Invoke-ResumableDownload `
+            -Url $asset.browser_download_url `
+            -DestinationDir $targetDir `
+            -FileName $asset.name `
+            -DisplayName "PortableDEV v$latestTag ($($asset.name))"
 
         Write-Host ""
         Write-Status -Level "OK" -Message "新版已下載至：$outPath"
@@ -132,8 +130,9 @@ function Invoke-SelfUpdateCheck {
         Write-Host "       請關閉目前這個舊版視窗，改執行上方路徑的新版檔案即可。" -ForegroundColor Yellow
         Wait-UserPause -Message "<< 按 Enter 關閉目前視窗 >>"
         exit 0
-    } else {
-        Write-Status -Level "ERR" -Message "下載失敗，請稍後再試或手動至 GitHub 下載。"
+    } catch {
+        Write-Status -Level "ERR" -Message "下載失敗：$($_.Exception.Message)"
         Wait-UserPause -Message "<< 按 Enter 進入主選單 >>"
     }
 }
+

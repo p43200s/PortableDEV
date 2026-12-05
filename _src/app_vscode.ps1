@@ -1,7 +1,5 @@
 ﻿param([string]$RootDir = $env:PORTABLE_DEV_ROOT, [string]$ToolKey = "vscode", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-if (-not (Get-Module -Name "ui_core"))  { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
-if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 $meta   = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
 $vsArch = if ((Get-SystemArch) -eq "arm64") { "win32-arm64-archive" } else { "win32-x64-archive" }
@@ -12,15 +10,17 @@ $url = $api.url
 
 if ($Mode -eq "query") { return @{ Version = $ver; Url = $url } }
 
-$pkgFile   = Get-CachedPackage -RootDir $RootDir -Url $url -FileName "vscode-$ver-$vsArch.zip" -DisplayName "$($meta.Name) $ver"
+$pkgFile   = Invoke-ResumableDownload -Url $url -DestinationDir (Join-Path $RootDir "apps") -FileName "vscode-$ver-$vsArch.zip" -DisplayName "$($meta.Name) $ver" -KeepInCache
 $targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
 
-Clear-ToolDirectory -TargetDir $targetDir
-Write-Status -Level "INFO" -Message "正在解壓縮 $($meta.Name)..."
-Expand-Archive -Path $pkgFile -DestinationPath $targetDir -Force
+Install-DirectArchivePackage -RootDir $RootDir -ToolKey $ToolKey -DirName $meta.Dir -ArchivePath $pkgFile -Version $ver -SkipComplete
 
 Set-SandboxEnvironment -RootDir $RootDir
-$vsPaths = Initialize-VSCodeConfig -RootDir $RootDir
+$vsPaths = if (Get-Command "Invoke-SvcRuntime" -ErrorAction SilentlyContinue) {
+    Invoke-SvcRuntime -RootDir $RootDir -Target "vscode" -Action "init"
+} else {
+    & (Join-Path $PSScriptRoot "svc_runtime.ps1") -RootDir $RootDir -Target "vscode" -Action "init"
+}
 
 $env:VSCODE_PORTABLE = $vsPaths.DataDir
 $codeCmd = Join-Path $targetDir "bin\code.cmd"
@@ -47,4 +47,5 @@ try {
     $ErrorActionPreference = $prevErrPref
 }
 
-Complete-ToolInstall -RootDir $RootDir -DirName $meta.Dir -Version $ver
+Complete-ToolInstall -RootDir $RootDir -ToolKey $ToolKey -Version $ver
+

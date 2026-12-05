@@ -1,13 +1,11 @@
 ﻿param([string]$RootDir = $env:PORTABLE_DEV_ROOT, [string]$ToolKey = "android", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-if (-not (Get-Module -Name "ui_core"))  { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
-if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 $meta    = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
 $repoUrl = "https://dl.google.com/android/repository/repository2-1.xml"
 
 try {
-    $xmlText = Invoke-RestMethod -Uri $repoUrl -UseBasicParsing
+    $xmlText = (Invoke-WebRequest -Uri $repoUrl -UseBasicParsing).Content
 } catch {
     throw "無法連線至 Google Android 官方倉庫: $($_.Exception.Message)"
 }
@@ -23,7 +21,7 @@ if (-not $m.Success) {
     $latestMatch = $fallbackMatches | Sort-Object { [int]$_.Groups[1].Value } -Descending | Select-Object -First 1
     $zipName     = $latestMatch.Value
     $buildNum    = $latestMatch.Groups[1].Value
-    $version     = "build-$buildNum"
+    $version     = "$buildNum"
 } else {
     $verSem   = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
     $zipName  = $m.Groups[4].Value
@@ -34,39 +32,38 @@ if (-not $m.Success) {
 $downloadUrl = "https://dl.google.com/android/repository/$zipName"
 if ($Mode -eq "query") { return @{ Version = $version; Url = $downloadUrl } }
 
-$targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
-$verFile   = Join-Path $targetDir "version.txt"
-if ((Test-Path $verFile) -and ((Get-Content $verFile -First 1).Trim() -eq $version)) {
+$installedVer = Get-InstalledToolVersion -RootDir $RootDir -ToolKey $ToolKey
+if ($installedVer -and ($installedVer -eq $version)) {
     Write-Status -Level "SKIP" -Message "$($meta.Name) 已是最新版本 ($version)，跳過下載。"
     return
 }
 
-$sevenZip    = Get-7ZipPath -RootDir $RootDir
-$zipPath     = Get-CachedPackage -RootDir $RootDir -Url $downloadUrl -FileName "android-cmdline-$buildNum.zip" -DisplayName "$($meta.Name) $version"
+$targetDir   = Join-Path $RootDir "apps\$($meta.Dir)"
+$zipPath     = Invoke-ResumableDownload -Url $downloadUrl -DestinationDir (Join-Path $RootDir "apps") -FileName "android-cmdline-$buildNum.zip" -DisplayName "$($meta.Name) $version" -KeepInCache
 $tempExtract = Join-Path $RootDir "apps\_cache\tmp_android_$(Get-Random)"
 
 try {
     Write-Status -Level "INFO" -Message "正在解壓縮 $($meta.Name) $version..."
-    & $sevenZip x $zipPath "-o$tempExtract" -y | Out-Null
+    Expand-PortableArchive -ArchivePath $zipPath -DestinationDir $tempExtract -RootDir $RootDir
 
     Clear-ToolDirectory -TargetDir $targetDir
     $cmdlineLatestDir = Join-Path $targetDir "cmdline-tools\latest"
     New-Item -ItemType Directory -Path $cmdlineLatestDir -Force | Out-Null
 
     $extractedInner = Join-Path $tempExtract "cmdline-tools"
-    if (Test-Path $extractedInner) {
+    if (Test-Path -LiteralPath $extractedInner) {
         Get-ChildItem -LiteralPath $extractedInner -Force | Move-Item -Destination $cmdlineLatestDir -Force
     } else {
         Get-ChildItem -LiteralPath $tempExtract -Force | Move-Item -Destination $cmdlineLatestDir -Force
     }
 } finally {
-    if (Test-Path $tempExtract) { Remove-Item -LiteralPath $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $tempExtract) { Remove-Item -LiteralPath $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 $sdkManagerBat = Join-Path $targetDir "cmdline-tools\latest\bin\sdkmanager.bat"
-if (Test-Path $sdkManagerBat) {
+if (Test-Path -LiteralPath $sdkManagerBat) {
     $jdk17Dir = Join-Path $RootDir "apps\OpenJDK17"
-    if (Test-Path $jdk17Dir) {
+    if (Test-Path -LiteralPath $jdk17Dir) {
         $env:JAVA_HOME = $jdk17Dir
         $env:Path      = "$jdk17Dir\bin;$env:Path"
     }
@@ -77,4 +74,5 @@ if (Test-Path $sdkManagerBat) {
     ("y`r`n" * 10) | & $sdkManagerBat "--sdk_root=$targetDir" "platform-tools" | Out-Null
 }
 
-Complete-ToolInstall -RootDir $RootDir -DirName $meta.Dir -Version $version
+Complete-ToolInstall -RootDir $RootDir -ToolKey $ToolKey -Version $version
+

@@ -1,7 +1,5 @@
 ﻿param([string]$RootDir = $env:PORTABLE_DEV_ROOT, [string]$ToolKey = "git", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-if (-not (Get-Module -Name "ui_core"))  { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
-if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 $meta      = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
 $arch      = Get-SystemArch
@@ -19,16 +17,13 @@ if ($assetsHtml -match "href=`"(/git-for-windows/git/releases/download/[^`"]+/Po
 
 if ($Mode -eq "query") { return @{ Version = $ver; Url = $url } }
 
-$sevenZip  = Get-7ZipPath -RootDir $RootDir
-$pkgFile   = Get-CachedPackage -RootDir $RootDir -Url $url -FileName "git-$ver-$arch.7z.exe" -DisplayName "$($meta.Name) $ver"
+$pkgFile   = Invoke-ResumableDownload -Url $url -DestinationDir (Join-Path $RootDir "apps") -FileName "git-$ver-$arch.7z.exe" -DisplayName "$($meta.Name) $ver" -KeepInCache
 $targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
 
-Clear-ToolDirectory -TargetDir $targetDir
-Write-Status -Level "INFO" -Message "正在解壓縮 $($meta.Name)..."
-& $sevenZip x $pkgFile "-o$targetDir" -y | Out-Null
+Install-DirectArchivePackage -RootDir $RootDir -ToolKey $ToolKey -DirName $meta.Dir -ArchivePath $pkgFile -Version $ver -SkipComplete
 
 Write-Status -Level "INFO" -Message "執行 Git 初始化..."
 $gitBash = Join-Path $targetDir "git-bash.exe"
 Start-Process -FilePath $gitBash -ArgumentList "--no-needs-console", "--hide", "--no-cd", "--command=post-install.bat" -Wait
 
-Complete-ToolInstall -RootDir $RootDir -DirName $meta.Dir -Version $ver
+Complete-ToolInstall -RootDir $RootDir -ToolKey $ToolKey -Version $ver

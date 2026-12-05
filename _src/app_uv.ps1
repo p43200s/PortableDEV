@@ -1,7 +1,5 @@
 ﻿param([string]$RootDir = $env:PORTABLE_DEV_ROOT, [string]$ToolKey = "uv", [string]$Mode = "install")
 $ErrorActionPreference = "Stop"
-if (-not (Get-Module -Name "ui_core"))  { Import-Module (Join-Path $PSScriptRoot "ui_core.psm1") -Global }
-if (-not (Get-Module -Name "sys_core")) { Import-Module (Join-Path $PSScriptRoot "sys_core.psm1") -Global }
 
 $meta      = Get-ToolMeta -RootDir $RootDir -ToolKey $ToolKey
 $arch      = Get-SystemArch
@@ -13,10 +11,10 @@ $url = "https://github.com/astral-sh/uv/releases/download/$tag/$assetName"
 
 if ($Mode -eq "query") { return @{ Version = $ver; Url = $url } }
 
-$pkgFile   = Get-CachedPackage -RootDir $RootDir -Url $url -FileName "uv-$ver-$arch.zip" -DisplayName "$($meta.Name) $ver"
+$pkgFile   = Invoke-ResumableDownload -Url $url -DestinationDir (Join-Path $RootDir "apps") -FileName "uv-$ver-$arch.zip" -DisplayName "$($meta.Name) $ver" -KeepInCache
 $targetDir = Join-Path $RootDir "apps\$($meta.Dir)"
 
-Install-ZipSingleBinary -RootDir $RootDir -Meta $meta -ZipPath $pkgFile -ExeFilter "*.exe" -Version $ver
+Install-SingleBinaryPackage -RootDir $RootDir -ToolKey $ToolKey -DirName $meta.Dir -ArchivePath $pkgFile -ExeFilter "*.exe" -Version $ver
 
 Set-SandboxEnvironment -RootDir $RootDir
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $RootDir "data\.uv\python"
@@ -41,3 +39,25 @@ try {
 } finally {
     $ErrorActionPreference = $prevErrPref
 }
+
+# 尋找實際安裝的受管 python.exe 實體路徑，並替換掉容易在可攜環境失效的 trampoline 跳板
+$realPyExe = Get-UvPythonExe -RootDir $RootDir
+if ($realPyExe) {
+    $localBinDir = Join-Path $RootDir "data\.local\bin"
+    if (-not (Test-Path -LiteralPath $localBinDir)) {
+        New-Item -ItemType Directory -Path $localBinDir -Force | Out-Null
+    }
+    foreach ($shimName in @("python.exe", "python3.exe", "pythonw.exe")) {
+        $oldShim = Join-Path $localBinDir $shimName
+        if (Test-Path -LiteralPath $oldShim) {
+            Remove-Item -LiteralPath $oldShim -Force -ErrorAction SilentlyContinue
+        }
+    }
+    # 計算相對於 PortableDEV 根目錄的動態路徑批次檔（隨身碟換磁碟代號也不會失效）
+    $relPyPath = $realPyExe.FullName.Substring($RootDir.Length).TrimStart('\')
+    $batContent = "@echo off`r`n`"%~dp0..\..\..\$relPyPath`" %*`r`n"
+    $asciiNoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText((Join-Path $localBinDir "python.cmd"), $batContent, $asciiNoBom)
+    [System.IO.File]::WriteAllText((Join-Path $localBinDir "python3.cmd"), $batContent, $asciiNoBom)
+}
+

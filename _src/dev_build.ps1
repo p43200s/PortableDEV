@@ -130,7 +130,10 @@ exit /b %ERRORLEVEL%
 #>
 '@
 
-[System.IO.File]::WriteAllText($batPath, "$batHeader`r`n`r`n$coreBody`r`n", (New-Object System.Text.UTF8Encoding $false))
+# cmd.exe 解析 LF-only 的批次檔會錯位吃掉每行開頭字元；here-string 會沿用本 .ps1 的換行格式，
+# 因此輸出前一律正規化為 CRLF，不受原始檔換行設定（git autocrlf / 編輯器）影響
+$batContent = "$batHeader`r`n`r`n$coreBody`r`n" -replace '\r?\n', "`r`n"
+[System.IO.File]::WriteAllText($batPath, $batContent, (New-Object System.Text.UTF8Encoding $false))
 
 $sizeKB = [Math]::Round((Get-Item -LiteralPath $batPath).Length / 1KB, 1)
 Write-Host "[SUCCESS] 打包完成：$batName ($sizeKB KB)" -ForegroundColor Green

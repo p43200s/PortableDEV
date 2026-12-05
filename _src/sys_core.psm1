@@ -37,7 +37,7 @@ function Get-AppConfig {
     if ($global:PortableAppConfig) {
         return $global:PortableAppConfig
     }
-    $psdPath = Join-Path $RootDir "_src\sys_tools.psd1"
+    $psdPath = Join-Path $RootDir "_src\sys_config.psd1"
     if (Test-Path -LiteralPath $psdPath) {
         $global:PortableAppConfig = Import-PowerShellDataFile -LiteralPath $psdPath
         return $global:PortableAppConfig
@@ -62,7 +62,7 @@ function Get-ToolMeta {
     )
     $toolsCfg = Get-ToolsConfig -RootDir $RootDir
     if (-not $toolsCfg.ContainsKey($ToolKey)) {
-        throw "在 sys_tools.psd1 中找不到工具定義: [$ToolKey]"
+        throw "在 sys_config.psd1 中找不到工具定義: [$ToolKey]"
     }
     return $toolsCfg[$ToolKey]
 }
@@ -294,6 +294,17 @@ function Initialize-PortableDirs {
         if (-not (Test-Path -LiteralPath $fullPath)) {
             New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
         }
+    }
+
+    $ocAgentsFile = Join-Path $RootDir "data\.config\opencode\AGENTS.md"
+    if (-not (Test-Path -LiteralPath $ocAgentsFile)) {
+        $agentsContent = @"
+# Global Rules
+- Always respond and explain in Traditional Chinese (繁體中文).
+- Keep code syntax, identifiers, and technical terms accurate.
+"@
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($ocAgentsFile, $agentsContent, $utf8NoBom)
     }
 
     # 建立 AI Agent 共用金鑰設定檔範本（不覆蓋既有檔案）
@@ -1063,7 +1074,7 @@ function Get-VramProfileKeys {
 }
 
 function Initialize-ModelsConfig {
-    # 確保 Models\ 與 models.json 存在（偵測不到時由 sys_tools.psd1 預設值初始化），回傳 models.json 路徑
+    # 確保 Models\ 與 models.json 存在（偵測不到時由 sys_config.psd1 預設值初始化），回傳 models.json 路徑
     param([string]$RootDir)
 
     $modelsDir = Get-ModelsDir -RootDir $RootDir
@@ -1108,6 +1119,8 @@ function Initialize-ModelsConfig {
             CacheTypeV    = [string]$profile.CacheTypeV
             Parallel      = [int]$profile.Parallel
             Temp          = [double]$profile.Temp
+            OutputLimit   = [int]$profile.OutputLimit
+            RepeatPenalty = [double]$profile.RepeatPenalty
         }
         Models           = $modelList
     }
@@ -1139,6 +1152,8 @@ function Get-ModelsConfig {
         CacheTypeV    = [string]$profile.CacheTypeV
         Parallel      = [int]$profile.Parallel
         Temp          = [double]$profile.Temp
+        OutputLimit   = [int]$profile.OutputLimit
+        RepeatPenalty = [double]$profile.RepeatPenalty
     }
     foreach ($k in $defaults.Keys) {
         if (-not $srv.ContainsKey($k) -or $null -eq $srv[$k] -or [string]::IsNullOrWhiteSpace([string]$srv[$k])) {

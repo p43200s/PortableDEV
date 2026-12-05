@@ -1,84 +1,114 @@
 ﻿# ==============================================================================
-# ui_toolkit.psm1 - 可攜式開發環境啟動器統一終端機 UI 互動與排版引擎
+# 終端機 UI 引擎
 # ==============================================================================
 
+$script:Esc = [char]27
+$script:AnsiMap = @{}
+foreach ($pair in ('Reset=0m ClearEol=K ClearDown=J Black=30m DarkRed=31m DarkGreen=32m DarkYellow=33m ' +
+        'DarkBlue=34m DarkMagenta=35m DarkCyan=36m Gray=37m DarkGray=90m Red=91m Green=92m Yellow=93m ' +
+        'Blue=94m Magenta=95m Cyan=96m White=97m BgGreen=42m BgCyan=46m BgDarkGray=100m').Split(' ')) {
+    $k, $v = $pair.Split('=')
+    $script:AnsiMap[$k] = "$($script:Esc)[$v"
+}
+Remove-Variable pair, k, v
+
+function ConvertTo-AnsiText {
+    param([string]$Text, [string]$Fg = "White", [string]$Bg = "")
+    if ([string]::IsNullOrEmpty($Text)) { return "" }
+    $fgCode = if ($script:AnsiMap.ContainsKey($Fg)) { $script:AnsiMap[$Fg] } else { $script:AnsiMap.White }
+    $bgCode = if ($Bg -and $script:AnsiMap.ContainsKey("Bg$Bg")) { $script:AnsiMap["Bg$Bg"] } else { "" }
+    return "$bgCode$fgCode$Text$($script:AnsiMap.Reset)"
+}
+
+# 焦點列：前綴箭頭 + 反白內容
+function Format-FocusedRow {
+    param([string]$Text, [string]$Color = "Cyan", [string]$Prefix = "  ▶ ")
+    return (ConvertTo-AnsiText $Prefix $Color) + (ConvertTo-AnsiText $Text "Black" $Color)
+}
+
 # ==============================================================================
-# 基礎排版與寬度計算（支援全形中文字元對齊）
+# 寬度計算（全形中文、CJK 標點、假名、諺文與 Emoji 對齊）
 # ==============================================================================
+
+# 雙寬字元區段（起, 迄 成對）：諺文字母 / CJK 部首標點 / 假名注音 / CJK 表意 / 諺文音節 / 相容表意 / 直排小型 / 全形 ASCII / 全形符號
+$script:WideRanges = @(0x1100, 0x115F, 0x2E80, 0x303F, 0x3040, 0x312F, 0x3190, 0x9FFF, 0xAC00, 0xD7A3,
+                       0xF900, 0xFAFF, 0xFE10, 0xFE6F, 0xFF00, 0xFF60, 0xFFE0, 0xFFE6)
+
+function Get-CharDisplayWidth {
+    param([string]$Grapheme)
+    if ([string]::IsNullOrEmpty($Grapheme)) { return 0 }
+    $code = [int]$Grapheme[0]
+    if ($code -lt 0x1100) { return 1 }   # 快速路徑：ASCII 與拉丁字元
+    if ($Grapheme.Length -gt 1) {
+        try {
+            $cp = [char]::ConvertToUtf32($Grapheme, 0)
+            if ($cp -ge 0x1F300 -and $cp -le 0x1FAFF) { return 2 }
+        } catch {}
+    }
+    for ($i = 0; $i -lt $script:WideRanges.Count; $i += 2) {
+        if ($code -ge $script:WideRanges[$i] -and $code -le $script:WideRanges[$i + 1]) { return 2 }
+    }
+    return 1
+}
 
 function Get-DisplayWidth {
     param([string]$Text)
-    if ([string]::IsNullOrEmpty($Text)) { return 0 }
     $width = 0
-    foreach ($ch in $Text.ToCharArray()) {
-        $code = [int]$ch
-        if (($code -ge 0x1100 -and $code -le 0x115F) -or
-            ($code -ge 0x2E80 -and $code -le 0x9FFF) -or
-            ($code -ge 0xAC00 -and $code -le 0xD7A3) -or
-            ($code -ge 0xF900 -and $code -le 0xFAFF) -or
-            ($code -ge 0xFE10 -and $code -le 0xFE6F) -or
-            ($code -ge 0xFF00 -and $code -le 0xFF60) -or
-            ($code -ge 0xFFE0 -and $code -le 0xFFE6)) {
-            $width += 2
-        } else {
-            $width += 1
-        }
-    }
+    if ([string]::IsNullOrEmpty($Text)) { return $width }
+    $enum = [System.Globalization.StringInfo]::GetTextElementEnumerator($Text)
+    while ($enum.MoveNext()) { $width += Get-CharDisplayWidth ([string]$enum.Current) }
     return $width
 }
 
 function Format-PadRight {
-    param(
-        [string]$Text,
-        [int]$TotalWidth,
-        [int]$ReserveGap = 1
-    )
-    if ($null -eq $Text) { $Text = "" }
-    $fullW = Get-DisplayWidth $Text
+    param([string]$Text, [int]$TotalWidth, [int]$ReserveGap = 1)
+    if ($TotalWidth -le 0) { return "" }
+
+    $fullW    = Get-DisplayWidth $Text
     $maxTextW = [Math]::Max(1, $TotalWidth - $ReserveGap)
+    if ($fullW -le $maxTextW) { return $Text + (" " * ($TotalWidth - $fullW)) }
 
-    # 若文字加上保留間距仍在欄位寬度內，直接右補空白
-    if ($fullW -le $maxTextW) {
-        return ($Text + (" " * ($TotalWidth - $fullW)))
-    }
-
-    # 文字過長時，預留 3 格給 "..." 並保留欄間空白
+    # 超出寬度：逐字元截斷並補上省略號
     $ellipsis = if ($maxTextW -gt 3) { "..." } else { "" }
     $targetW  = [Math]::Max(1, $maxTextW - $ellipsis.Length)
-
     $curr = 0
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($ch in $Text.ToCharArray()) {
-        $cw = Get-DisplayWidth ([string]$ch)
-        if (($curr + $cw) -gt $targetW) {
-            break
-        }
-        [void]$sb.Append($ch)
+    $sb   = [System.Text.StringBuilder]::new($TotalWidth)
+    $enum = [System.Globalization.StringInfo]::GetTextElementEnumerator($Text)
+    while ($enum.MoveNext()) {
+        $el = [string]$enum.Current
+        $cw = Get-CharDisplayWidth $el
+        if (($curr + $cw) -gt $targetW) { break }
+        [void]$sb.Append($el)
         $curr += $cw
     }
+    [void]$sb.Append($ellipsis).Append([char]' ', [Math]::Max(0, $TotalWidth - $curr - $ellipsis.Length))
+    return $sb.ToString()
+}
 
-    $result = $sb.ToString() + $ellipsis
-    $pad    = [Math]::Max(0, $TotalWidth - ($curr + $ellipsis.Length))
-    return ($result + (" " * $pad))
+function Get-UiContentWidth {
+    param([int]$MaxWidth = 100)
+    $w = 78
+    try {
+        $winW = $Host.UI.RawUI.WindowSize.Width
+        if ($winW -gt 20) { $w = [Math]::Min($winW - 2, $MaxWidth) }
+    } catch {}
+    return [Math]::Max(40, $w)
 }
 
 function Get-LineDivider {
-    param(
-        [string]$Char = "─",
-        [int]$Width = 78
-    )
-    try {
-        $winW = $Host.UI.RawUI.WindowSize.Width
-        if ($winW -gt 20) {
-            $Width = [Math]::Min($winW - 2, 100)
-        }
-    } catch {}
-    return ($Char * $Width)
+    param([string]$Char = "─", [int]$Width = 0)
+    if ($Width -le 0) { $Width = Get-UiContentWidth }
+    return $Char * $Width
 }
 
 # ==============================================================================
 # 狀態輸出、標題橫幅與系統報告元件
 # ==============================================================================
+
+$script:StatusTags = @{
+    INFO = "[INFO] ", "Cyan";  OK  = "[ OK ] ", "Green"; WARN  = "[WARN] ", "Yellow"
+    ERR  = "[ERR ] ", "Red";   SKIP = "[SKIP] ", "DarkGray"; CACHE = "[CACH] ", "Magenta"
+}
 
 function Write-Status {
     param(
@@ -86,27 +116,13 @@ function Write-Status {
         [string]$Level = "INFO",
         [string]$Message
     )
-    $tagMap = @{
-        INFO  = @{ Tag = "[INFO] "; Color = "Cyan" }
-        OK    = @{ Tag = "[ OK ] "; Color = "Green" }
-        WARN  = @{ Tag = "[WARN] "; Color = "Yellow" }
-        ERR   = @{ Tag = "[ERR ] "; Color = "Red" }
-        SKIP  = @{ Tag = "[SKIP] "; Color = "DarkGray" }
-        CACHE = @{ Tag = "[CACH] "; Color = "Magenta" }
-    }
-    $cfg = $tagMap[$Level]
-    Write-Host ("  " + $cfg.Tag) -NoNewline -ForegroundColor $cfg.Color
-    Write-Host $Message -ForegroundColor White
+    $tag, $color = $script:StatusTags[$Level]
+    [Console]::WriteLine("  " + (ConvertTo-AnsiText $tag $color) + (ConvertTo-AnsiText $Message "White"))
 }
 
 function Show-Header {
-    param(
-        [string]$Subtitle = "",
-        [string]$RootDir = $env:PORTABLE_DEV_ROOT
-    )
-    if ([string]::IsNullOrWhiteSpace($RootDir)) {
-        $RootDir = Split-Path -Parent $PSScriptRoot
-    }
+    param([string]$Subtitle = "", [string]$RootDir = $env:PORTABLE_DEV_ROOT)
+    if ([string]::IsNullOrWhiteSpace($RootDir)) { $RootDir = Split-Path -Parent $PSScriptRoot }
 
     $appName = "可攜式開發環境啟動器"
     $appVer  = ""
@@ -118,572 +134,376 @@ function Show-Header {
         }
     } catch {}
 
-    $div = Get-LineDivider -Char "═"
-    Write-Host $div -ForegroundColor Cyan
-    $titleLine = "  $appName$appVer"
-    if (-not [string]::IsNullOrWhiteSpace($Subtitle)) {
-        $titleLine += "  │  $Subtitle"
-    }
-    Write-Host $titleLine -ForegroundColor White
-    Write-Host $div -ForegroundColor Cyan
+    $div   = ConvertTo-AnsiText (Get-LineDivider -Char "═") "Cyan"
+    $title = "  $appName$appVer"
+    if (-not [string]::IsNullOrWhiteSpace($Subtitle)) { $title += "  │  $Subtitle" }
+    [Console]::WriteLine("$div`n" + (ConvertTo-AnsiText $title "White") + "`n$div")
 }
 
 function Write-StepBanner {
-    param(
-        [int]$Current,
-        [int]$Total,
-        [string]$Title,
-        [string]$ActionLabel = "正在處理"
-    )
-    $div = Get-LineDivider -Char "─"
-    Write-Host ""
-    Write-Host $div -ForegroundColor DarkCyan
-    Write-Host "  [$Current / $Total] $ActionLabel：$Title" -ForegroundColor Cyan
-    Write-Host $div -ForegroundColor DarkCyan
+    param([int]$Current, [int]$Total, [string]$Title, [string]$ActionLabel = "正在處理")
+    $div = ConvertTo-AnsiText (Get-LineDivider) "DarkCyan"
+    $txt = ConvertTo-AnsiText "  [$Current / $Total] $ActionLabel：$Title" "Cyan"
+    [Console]::WriteLine("`n$div`n$txt`n$div")
 }
 
 function Show-EnvironmentReport {
     param([hashtable]$Report)
     if (-not $Report) { return }
 
-    $div = Get-LineDivider -Char "─"
-    Write-Host $div -ForegroundColor DarkGray
+    $div = ConvertTo-AnsiText (Get-LineDivider) "DarkGray"
+    $sb  = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine($div)
 
-    if ($Report.Items -and $Report.Items.Count -gt 0) {
-        foreach ($item in $Report.Items) {
-            $kText = Format-PadRight $item.Key 12
-            if ($item.Ok) {
-                Write-Host "  [✓] " -NoNewline -ForegroundColor Green
-                Write-Host $kText -NoNewline -ForegroundColor White
-                Write-Host " : $($item.Message)" -ForegroundColor Gray
-            } else {
-                Write-Host "  [✗] " -NoNewline -ForegroundColor Red
-                Write-Host $kText -NoNewline -ForegroundColor White
-                Write-Host " : $($item.Message)" -ForegroundColor Red
-            }
-        }
-    }
+    if ($Report.Items -and $Report.Items.Count -gt 0) { foreach ($item in $Report.Items) {
+        $mark, $markColor, $msgColor = if ($item.Ok) { "[✓] ", "Green", "Gray" } else { "[✗] ", "Red", "Red" }
+        [void]$sb.AppendLine("  " + (ConvertTo-AnsiText $mark $markColor) + (ConvertTo-AnsiText (Format-PadRight $item.Key 12) "White") +
+                             (ConvertTo-AnsiText " : $($item.Message)" $msgColor))
+    } }
 
     if ($Report.EnvSummary -and $Report.EnvSummary.Count -gt 0) {
-        Write-Host ""
+        [void]$sb.AppendLine("")
         foreach ($envItem in $Report.EnvSummary) {
-            $lText = Format-PadRight $envItem.Label 16
-            Write-Host "  • $lText : " -NoNewline -ForegroundColor DarkCyan
-            Write-Host $envItem.Value -ForegroundColor Gray
+            [void]$sb.AppendLine("  " + (ConvertTo-AnsiText "• $(Format-PadRight $envItem.Label 16) : " "DarkCyan") + (ConvertTo-AnsiText $envItem.Value "Gray"))
         }
     }
 
-    Write-Host $div -ForegroundColor DarkGray
+    [void]$sb.AppendLine($div)
+    [Console]::Write($sb.ToString())
 }
 
 function Wait-UserPause {
     param([string]$Message = "<< 按任意鍵繼續 >>")
-    Write-Host ""
-    Write-Host "  $Message" -ForegroundColor DarkGray
-    try {
-        [void][Console]::ReadKey($true)
-    } catch {
-        Read-Host | Out-Null
-    }
+    [Console]::WriteLine("`n  " + (ConvertTo-AnsiText $Message "DarkGray"))
+    [void][Console]::ReadKey($true)
+}
+
+# 清除畫面並顯示標題（各功能頁共用的開頭）
+function Show-Screen {
+    param([string]$Subtitle = "", [string]$RootDir = $env:PORTABLE_DEV_ROOT)
+    Clear-Host
+    Show-Header -Subtitle $Subtitle -RootDir $RootDir
+    [Console]::WriteLine("")
+}
+
+# 儀表板資訊列：「  標籤      ：值  附註」
+function Write-InfoLine {
+    param([string]$Label, [string]$Value, [string]$Color = "White", [string]$Note = "")
+    $line = "  " + (ConvertTo-AnsiText "$(Format-PadRight $Label 11 0)：" "DarkCyan") + (ConvertTo-AnsiText $Value $Color)
+    if ($Note) { $line += ConvertTo-AnsiText "  $Note" "Gray" }
+    [Console]::WriteLine($line)
 }
 
 # ==============================================================================
-# 互動式游標確認元件 (Confirm-CursorYesNo)
+# 互動式游標確認元件
 # ==============================================================================
 
 function Confirm-CursorYesNo {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Prompt,
-        [bool]$DefaultYes = $true
-    )
+    param([Parameter(Mandatory)][string]$Prompt, [bool]$DefaultYes = $true)
     $selectedYes = $DefaultYes
-    $origVisible = $true
-    try {
-        $origVisible = [Console]::CursorVisible
-        [Console]::CursorVisible = $false
-    } catch {}
-
-    Write-Host ""
+    $option = { param($label, $on) if ($on) { ConvertTo-AnsiText "[ $label ]" "Black" "Cyan" } else { ConvertTo-AnsiText "  $label  " "DarkGray" } }
+    [Console]::CursorVisible = $false
+    [Console]::WriteLine("")
     try {
         while ($true) {
-            Write-Host "`r  $Prompt  " -NoNewline -ForegroundColor Yellow
-            if ($selectedYes) {
-                Write-Host "[ 是 (Y) ]" -NoNewline -ForegroundColor Black -BackgroundColor Cyan
-                Write-Host "   否 (N)  " -NoNewline -ForegroundColor DarkGray
-            } else {
-                Write-Host "  是 (Y)  " -NoNewline -ForegroundColor DarkGray
-                Write-Host "[ 否 (N) ]" -NoNewline -ForegroundColor Black -BackgroundColor Cyan
+            [Console]::Write("`r  " + (ConvertTo-AnsiText $Prompt "Yellow") + "  " + (& $option "是 (Y)" $selectedYes) + " " +
+                             (& $option "否 (N)" (-not $selectedYes)) + $script:AnsiMap.ClearEol)
+            $key = [Console]::ReadKey($true).Key
+            if ($key -in [ConsoleKey]::LeftArrow, [ConsoleKey]::RightArrow, [ConsoleKey]::UpArrow, [ConsoleKey]::DownArrow, [ConsoleKey]::Tab) {
+                $selectedYes = -not $selectedYes
+                continue
             }
-
-            $key = [Console]::ReadKey($true)
-            switch ($key.Key) {
-                { $_ -in @([ConsoleKey]::LeftArrow, [ConsoleKey]::RightArrow, [ConsoleKey]::UpArrow, [ConsoleKey]::DownArrow, [ConsoleKey]::Tab) } {
-                    $selectedYes = -not $selectedYes
-                }
-                ([ConsoleKey]::Y) {
-                    Write-Host ""
-                    return $true
-                }
-                ([ConsoleKey]::N) {
-                    Write-Host ""
-                    return $false
-                }
-                ([ConsoleKey]::Escape) {
-                    Write-Host ""
-                    return $false
-                }
-                ([ConsoleKey]::Enter) {
-                    Write-Host ""
-                    return $selectedYes
-                }
+            $result = switch ($key) {
+                ([ConsoleKey]::Y)      { $true }
+                ([ConsoleKey]::N)      { $false }
+                ([ConsoleKey]::Escape) { $false }
+                ([ConsoleKey]::Enter)  { $selectedYes }
             }
+            if ($null -ne $result) { [Console]::WriteLine(""); return $result }
         }
     } finally {
-        try { [Console]::CursorVisible = $origVisible } catch {}
+        [Console]::CursorVisible = $true
     }
 }
 
 # ==============================================================================
-# 統一互動式游標選單引擎（支援 Single 單選模式與 Multi 多選分頁模式）
+# 統一互動式游標選單引擎（座標定位局部重繪，零閃爍渲染）
+# ------------------------------------------------------------------------------
+# 項目格式：
+#   @{ Key; Label; Desc; Action }       快捷鍵列
+#   @{ Cells = @(@{ Text; Color }); Desc } 表格列（搭配 -Columns @(@{ Title; Width })，Width 0 = 填滿剩餘寬度）
+#   @{ Separator = $true }              分隔線（單選模式）
+# Action / OnExecute / OnKey 回傳 "EXIT" 即離開選單；其他情況重新載入項目（ItemsProvider）並整頁重繪。
+# OnKey 回傳 $null 代表不處理該按鍵，交由預設行為。
+# 單選模式下選取沒有 Action 的項目時，選單直接回傳該項目（Select-MenuOption 即以此實作）。
 # ==============================================================================
+
+function New-ExitButton {
+    param([string]$Label = "返回主選單", [string]$Desc = "返回可攜式開發環境啟動器主選單", [string]$Key = "0")
+    return @{ Key = $Key; Label = $Label; Desc = $Desc; Action = { "EXIT" } }
+}
+
+function Format-KeyRow {
+    param($Entry, [bool]$Focused, [int]$Width)
+    $kTag = if ($Entry.Key) { "[$($Entry.Key)]" } else { "   " }
+    if ($Focused) { return Format-FocusedRow (Format-PadRight "$kTag $($Entry.Label)" ($Width - 4) 0) }
+    return "    " + (ConvertTo-AnsiText "$kTag " "Yellow") + (ConvertTo-AnsiText (Format-PadRight $Entry.Label ($Width - 8) 0) "White")
+}
+
+function Format-Cells {
+    param([array]$Cells, [array]$Columns, [int]$RestWidth, [bool]$Plain)
+    $out = ""
+    for ($i = 0; $i -lt $Columns.Count; $i++) {
+        $w    = if ([int]$Columns[$i].Width -gt 0) { [int]$Columns[$i].Width } else { $RestWidth }
+        $text = Format-PadRight ([string]$Cells[$i].Text) $w ([int]($i -lt $Columns.Count - 1))
+        $out += if ($Plain) { $text } else { ConvertTo-AnsiText $text $(if ($Cells[$i].Color) { [string]$Cells[$i].Color } else { "White" }) }
+    }
+    return $out
+}
 
 function Invoke-InteractiveMenu {
     param(
-        [ValidateSet("Single", "Multi")]
-        [string]$SelectionMode = "Single",
         [string]$Subtitle = "",
         [array]$Items = @(),
-        [int]$PageSize = 15,
-        [string]$RootDir = $env:PORTABLE_DEV_ROOT,
-        [scriptblock]$RenderHeaderExtra = $null,
-        [scriptblock]$FormatItem = $null,
-        [string]$ExecutePrefix = "執行已勾選項目：",
-        [scriptblock]$OnExecuteSelected = $null,
-        [array]$ActionButtons = @(),
-        [scriptblock]$CustomKeyHandler = $null,
-        # 選填：每輪重繪前重新取得項目清單（讓 RETURN_REFRESH 後清單能即時反映最新狀態）
         [scriptblock]$ItemsProvider = $null,
-        # 選填：覆寫底部操作提示文字
-        [string]$HintText = ""
+        [array]$Buttons = @(),
+        [array]$Columns = @(),
+        [scriptblock]$Header = $null,
+        [string]$Hint = "",
+        [switch]$Multi,
+        [int]$PageSize = 10,
+        [string]$ExecuteLabel = "執行已勾選項目",
+        [scriptblock]$OnExecute = $null,
+        [scriptblock]$OnKey = $null,
+        [switch]$NoEscape,
+        [string]$RootDir = $env:PORTABLE_DEV_ROOT
     )
 
-    $isMulti      = ($SelectionMode -eq "Multi")
-    $pickedSet    = New-Object 'System.Collections.Generic.HashSet[int]'
-    $cursorRow    = 0
-    $pageIdx      = 0
-    $needFullClr  = $true
-    $lastWinWidth = -1
-    $prevHasExec  = $false
-    $origVisible  = $true
-    try {
-        $origVisible = [Console]::CursorVisible
-        [Console]::CursorVisible = $false
-    } catch {}
+    $esc        = $script:Esc
+    $eol        = $script:AnsiMap.ClearEol
+    $picked     = [System.Collections.Generic.HashSet[int]]::new()   # 已勾選項目的全域索引
+    $rowY       = @{}                                                # 邏輯列 → 螢幕行號（局部重繪定位用）
+    $cursor     = 0
+    $prevCursor = -1
+    $pageIdx    = 0
+    $reload     = $true
+    $fullDraw   = $true
+    $lastWin    = -1
+    $pageCount  = $null   # 明確初始化：避免巢狀呼叫時讀到外層選單的同名變數
+    $btnOffset  = -1      # 重新載入前游標若在執行列 / 按鈕上，記錄其相對位置
+    $execRows   = [int][bool]$Multi
+    $prefixW    = if ($Multi) { 11 } else { 4 }
+    $paged      = $Multi -or $PSBoundParameters.ContainsKey("PageSize")   # 單選模式需明確指定 -PageSize 才分頁
+    $fixedW     = 0
+    foreach ($c in $Columns) { $fixedW += [int]$c.Width }
+    if (-not $Hint) { $Hint = if ($Multi) { "  操作：[↑/↓] 移動  [Space] 勾選" } else { "  操作：[↑/↓] 移動游標   [Enter] 確認" } }
 
+    $isSep = { param([int]$r) $r -lt $pageCount -and $Items[$startIdx + $r].Separator }
+
+    $renderRow = {
+        param([int]$r, [bool]$on)
+        if ($r -ge $pageCount + $execRows) { return Format-KeyRow $Buttons[$r - $pageCount - $execRows] $on $width }
+        if ($r -ge $pageCount) {
+            $color = if ($picked.Count -gt 0) { "Green" } else { "DarkGray" }
+            $label = Format-PadRight "$ExecuteLabel ($($picked.Count) 項)" ($width - 4) 0
+            if ($on) { return Format-FocusedRow $label $color }
+            return "    " + (ConvertTo-AnsiText $label $color)
+        }
+        $gIdx = $startIdx + $r
+        $item = $Items[$gIdx]
+        if ($item.Separator) { return $divider }
+        if ($Columns.Count -eq 0) { return Format-KeyRow $item $on $width }
+
+        $box = ""
+        $num = ""
+        if ($Multi) {
+            $chk = $picked.Contains($gIdx)
+            $box = if ($chk) { "[✓] " } else { "[ ] " }
+            $num = "{0,2}. " -f ($gIdx + 1)
+        }
+        if ($on) { return Format-FocusedRow ($box + $num + (Format-Cells $item.Cells $Columns $restW $true)) "Cyan" (" " * ($prefixW - $box.Length - $num.Length - 2) + "▶ ") }
+        $lead = if ($Multi) { "   " + (ConvertTo-AnsiText $box $(if ($chk) { "Green" } else { "DarkGray" })) + (ConvertTo-AnsiText $num "DarkGray") } else { "    " }
+        return $lead + (Format-Cells $item.Cells $Columns $restW $false)
+    }
+
+    $describe = {
+        param([int]$r)
+        if ($r -lt $pageCount) { return $Items[$startIdx + $r].Desc }
+        if ($r -lt $pageCount + $execRows) {
+            if ($picked.Count -gt 0) { return "按 [Enter] 對已勾選的 $($picked.Count) 個項目執行" }
+            return "尚未勾選任何項目（請先在上方清單按 [Space] 勾選）"
+        }
+        return $Buttons[$r - $pageCount - $execRows].Desc
+    }
+
+    # 執行外部回呼（期間顯示游標）；回傳值含 "EXIT" 代表要離開選單
+    $invoke = {
+        param([scriptblock]$Block, $A1, $A2, $A3)
+        [Console]::CursorVisible = $true
+        try { $out = & $Block $A1 $A2 $A3 } finally { [Console]::CursorVisible = $false }
+        return , @($out | Where-Object { $null -ne $_ })
+    }
+
+    [Console]::CursorVisible = $false
     try {
         while ($true) {
-            if ($null -ne $ItemsProvider) {
-                $Items = @(& $ItemsProvider)
+            if ($reload) {
+                if ($null -ne $pageCount -and $cursor -ge $pageCount) { $btnOffset = $cursor - $pageCount }
+                if ($ItemsProvider) { $Items = @(& $ItemsProvider) }
+                $picked.Clear()
+                $reload   = $false
+                $fullDraw = $true
             }
-            $itemCount  = if ($Items) { $Items.Count } else { 0 }
-            $effPageSz  = if ($isMulti) { $PageSize } else { [Math]::Max(1, $itemCount) }
-            $totalPages = if ($itemCount -gt 0) { [Math]::Ceiling($itemCount / $effPageSz) } else { 1 }
-            if ($pageIdx -ge $totalPages) { $pageIdx = [Math]::Max(0, $totalPages - 1) }
 
-            $startIdx  = $pageIdx * $effPageSz
-            $endIdx    = [Math]::Min($itemCount - 1, $startIdx + $effPageSz - 1)
-            $pageCount = if ($itemCount -gt 0) { ($endIdx - $startIdx + 1) } else { 0 }
-
-            $hasExecRow = ($isMulti -and $pickedSet.Count -gt 0)
-            $btnCount   = if ($ActionButtons) { $ActionButtons.Count } else { 0 }
-            $totalRows  = $pageCount + $(if ($hasExecRow) { 1 } else { 0 }) + $btnCount
-
+            $pageSz    = if ($paged) { [Math]::Max(1, $PageSize) } else { [Math]::Max(1, $Items.Count) }
+            $pages     = [int][Math]::Max(1, [Math]::Ceiling($Items.Count / $pageSz))
+            $pageIdx   = [Math]::Min($pageIdx, $pages - 1)
+            $startIdx  = $pageIdx * $pageSz
+            $pageCount = [Math]::Max(0, [Math]::Min($Items.Count - $startIdx, $pageSz))
+            $totalRows = $pageCount + $execRows + $Buttons.Count
             if ($totalRows -eq 0) { return $null }
 
-            # 若游標停在分隔線上，自動往下找最近的可選列
-            $guard = 0
-            while ($guard -lt $totalRows) {
-                if ($cursorRow -ge $totalRows) { $cursorRow = 0 }
-                if ($cursorRow -lt 0) { $cursorRow = $totalRows - 1 }
-                if ($cursorRow -lt $pageCount -and $Items[$startIdx + $cursorRow].Separator) {
-                    $cursorRow++
-                    $guard++
-                } else {
-                    break
+            # 項目數量變動（如切換篩選）後，游標仍停在原本的執行列 / 按鈕上
+            if ($btnOffset -ge 0) { $cursor = $pageCount + $btnOffset; $btnOffset = -1 }
+            $cursor = [Math]::Max(0, [Math]::Min($cursor, $totalRows - 1))
+            for ($g = 0; $g -lt $totalRows -and (& $isSep $cursor); $g++) { $cursor = ($cursor + 1) % $totalRows }
+
+            $win = $Host.UI.RawUI.WindowSize.Width
+            if ($win -ne $lastWin) { $fullDraw = $true; $lastWin = $win }
+            $width    = Get-UiContentWidth
+            $restW    = [Math]::Max(10, $width - $prefixW - $fixedW)
+            $divider  = ConvertTo-AnsiText (Get-LineDivider -Width $width) "DarkGray"
+            $desc     = [string](& $describe $cursor)
+            $descLine = ConvertTo-AnsiText (Format-PadRight $(if ($desc.Trim()) { "  說明：$desc" } else { "" }) $width) "Gray"
+
+            if (-not $fullDraw -and $rowY.ContainsKey("Desc")) {
+                # 局部重繪：只更新前後焦點列、執行列與說明列
+                $sb = [System.Text.StringBuilder]::new()
+                foreach ($r in @($prevCursor, $cursor) + @(if ($Multi) { $pageCount })) {
+                    [void]$sb.Append("$esc[$($rowY[$r]);1H" + (& $renderRow $r ($r -eq $cursor)) + $eol)
                 }
-            }
-
-            $currWinWidth = 80
-            try { $currWinWidth = $Host.UI.RawUI.WindowSize.Width } catch {}
-            if ($currWinWidth -ne $lastWinWidth -or ($prevHasExec -and -not $hasExecRow)) {
-                $needFullClr  = $true
-                $lastWinWidth = $currWinWidth
-            }
-            $prevHasExec = $hasExecRow
-
-            if ($needFullClr) {
-                Clear-Host
-                $needFullClr = $false
+                [void]$sb.Append("$esc[$($rowY.Desc);1H$descLine$eol")
+                [Console]::Write($sb.ToString())
             } else {
-                try { [Console]::SetCursorPosition(0, 0) } catch { Clear-Host }
-            }
-
-            $padWidth = [Math]::Max(40, $currWinWidth - 1)
-
-            Show-Header -Subtitle $Subtitle -RootDir $RootDir
-            if ($null -ne $RenderHeaderExtra) {
-                & $RenderHeaderExtra
-            }
-            if (-not $isMulti) {
-                Write-Host (" " * $padWidth)
-            }
-
-            $activeDesc        = ""
-            $currGlobalItemIdx = -1
-
-            if ($pageCount -eq 0) {
-                Write-Host (Format-PadRight "  （目前篩選條件下無符合的項目）" $padWidth) -ForegroundColor DarkGray
-            } else {
-                for ($p = 0; $p -lt $pageCount; $p++) {
-                    $gIdx      = $startIdx + $p
-                    $rec       = $Items[$gIdx]
-                    $isFocused = ($cursorRow -eq $p)
-
-                    if ($rec.Separator) {
-                     Write-Host (Get-LineDivider -Char "─") -ForegroundColor DarkGray
-                     continue
-                 }
-
-                    if ($isFocused) { $currGlobalItemIdx = $gIdx }
-
-                    if ($isMulti) {
-                        $oneBased  = $gIdx + 1
-                        $isChecked = $pickedSet.Contains($oneBased)
-                        $fmt = if ($null -ne $FormatItem) {
-                            & $FormatItem $rec $gIdx
-                        } else {
-                            @{
-                                Cat = ""; Name = [string]$rec; State = ""; StateColor = "White"
-                                LocalVer = ""; LocalColor = "White"; OnlineVer = ""; OnlineColor = "White"
-                                Status = ""; StatusColor = "White"; Desc = ""
-                            }
-                        }
-                        if ($isFocused -and $fmt.Desc) { $activeDesc = $fmt.Desc }
-
-                        $pointer = if ($isFocused) { "▶ " } else { "  " }
-                        $chkBox  = if ($isChecked) { "[✓]" } else { "[ ]" }
-                        $numStr  = "{0,2}." -f $oneBased
-
-                        $cCat    = Format-PadRight $fmt.Cat 8
-                        $cName   = Format-PadRight $fmt.Name 22
-                        $cState  = Format-PadRight $fmt.State 8
-                        $cLocal  = Format-PadRight $fmt.LocalVer 14
-                        $cOnline = Format-PadRight $fmt.OnlineVer 14
-                        $cStatus = Format-PadRight ([string]$fmt.Status) ([Math]::Max(10, $padWidth - 77))
-
-                        if ($isFocused) {
-                            Write-Host " $pointer" -NoNewline -ForegroundColor Cyan
-                            Write-Host "$chkBox $numStr $cCat$cName$cState$cLocal$cOnline$cStatus" -ForegroundColor Black -BackgroundColor Cyan
-                        } else {
-                            Write-Host " $pointer" -NoNewline
-                            Write-Host "$chkBox " -NoNewline -ForegroundColor $(if ($isChecked) { "Green" } else { "DarkGray" })
-                            Write-Host "$numStr " -NoNewline -ForegroundColor DarkGray
-                            Write-Host $cCat -NoNewline -ForegroundColor Gray
-                            Write-Host $cName -NoNewline -ForegroundColor White
-                            Write-Host $cState -NoNewline -ForegroundColor $fmt.StateColor
-                            Write-Host $cLocal -NoNewline -ForegroundColor $fmt.LocalColor
-                            Write-Host $cOnline -NoNewline -ForegroundColor $fmt.OnlineColor
-                            Write-Host $cStatus -ForegroundColor $fmt.StatusColor
-                        }
-                    } elseif ($null -ne $FormatItem) {
-                        # Single 模式 + FormatItem：回傳 @{ Columns = @(@{ Text; Width; Color }, ...); Desc }，Width = 0 代表填滿剩餘寬度
-                        $fmt = & $FormatItem $rec $gIdx
-                        if ($isFocused -and $fmt.Desc) { $activeDesc = [string]$fmt.Desc }
-
-                        $usedW = 0
-                        foreach ($col in $fmt.Columns) { if ([int]$col.Width -gt 0) { $usedW += [int]$col.Width } }
-                        $restW = [Math]::Max(10, $padWidth - 4 - $usedW)
-
-                        if ($isFocused) {
-                            $plainLine = ""
-                            foreach ($col in $fmt.Columns) {
-                                $w = if ([int]$col.Width -gt 0) { [int]$col.Width } else { $restW }
-                                $plainLine += (Format-PadRight ([string]$col.Text) $w)
-                            }
-                            Write-Host "  ▶ " -NoNewline -ForegroundColor Cyan
-                            Write-Host (Format-PadRight $plainLine ($padWidth - 4)) -ForegroundColor Black -BackgroundColor Cyan
-                        } else {
-                            Write-Host "    " -NoNewline
-                            $lastColIdx = @($fmt.Columns).Count - 1
-                            $ci = 0
-                            foreach ($col in $fmt.Columns) {
-                                $w     = if ([int]$col.Width -gt 0) { [int]$col.Width } else { $restW }
-                                $color = if ($col.Color) { [string]$col.Color } else { "White" }
-                                $cell  = Format-PadRight ([string]$col.Text) $w
-                                if ($ci -eq $lastColIdx) { Write-Host $cell -ForegroundColor $color }
-                                else { Write-Host $cell -NoNewline -ForegroundColor $color }
-                                $ci++
-                            }
-                        }
-                    } else {
-                        if ($isFocused -and $rec.Desc) { $activeDesc = $rec.Desc }
-                        $keyLabel  = if ($rec.Key) { "[$($rec.Key)]" } else { "   " }
-                        $labelText = Format-PadRight $rec.Label 20
-                        $tailPad   = " " * [Math]::Max(0, $padWidth - 30)
-
-                        if ($isFocused) {
-                            Write-Host "  ▶ " -NoNewline -ForegroundColor Cyan
-                            Write-Host "$keyLabel $labelText" -NoNewline -ForegroundColor Black -BackgroundColor Cyan
-                            Write-Host $tailPad
-                        } else {
-                            Write-Host "    " -NoNewline
-                            Write-Host "$keyLabel " -NoNewline -ForegroundColor Yellow
-                            Write-Host "$labelText$tailPad" -ForegroundColor White
-                        }
-                    }
+                [Console]::Write("$esc[H$esc[2J")
+                Show-Header -Subtitle $Subtitle -RootDir $RootDir
+                if ($Header) { $null = & $Header }
+                if ($Columns.Count -gt 0) {
+                    $titles = @($Columns | ForEach-Object { @{ Text = $_.Title } })
+                    [Console]::WriteLine((" " * $prefixW) + (Format-Cells $titles $Columns $restW $false))
+                    [Console]::WriteLine($divider)
                 }
-            }
 
-            if ($isMulti -and $totalPages -gt 1) {
-                $pageText = "  第 {0} / {1} 頁（[←/→] 翻頁）" -f ($pageIdx + 1), $totalPages
-                Write-Host (Format-PadRight $pageText $padWidth) -ForegroundColor DarkGray
-            }
+                $top   = [Console]::CursorTop
+                $lines = [System.Collections.Generic.List[string]]::new()
+                $rowY.Clear()
+                $addRow = { param([int]$r) $rowY[$r] = $top + $lines.Count + 1; $lines.Add((& $renderRow $r ($r -eq $cursor))) }
 
-            if ($hasExecRow -or $btnCount -gt 0) {
-                if (-not $isMulti) { Write-Host (" " * $padWidth) }
-                Write-Host (Get-LineDivider -Char "─") -ForegroundColor DarkGray
-            }
-
-            $rowOffset = $pageCount
-
-            if ($hasExecRow) {
-                $isExecFocused = ($cursorRow -eq $rowOffset)
-                $execLabel     = Format-PadRight "$ExecutePrefix ($($pickedSet.Count) 項)" ($padWidth - 5)
-                if ($isExecFocused) {
-                    $activeDesc = "立即對已勾選的 $($pickedSet.Count) 項工具執行安裝或更新"
-                    Write-Host "  ▶ " -NoNewline -ForegroundColor Green
-                    Write-Host " $execLabel" -ForegroundColor Black -BackgroundColor Green
-                } else {
-                    Write-Host "    " -NoNewline
-                    Write-Host $execLabel -ForegroundColor Green
+                if (-not $Multi) { $lines.Add("") }
+                if ($pageCount -eq 0) { $lines.Add((ConvertTo-AnsiText "  （目前沒有符合的項目）" "DarkGray")) }
+                for ($r = 0; $r -lt $pageCount; $r++) { & $addRow $r }
+                if ($paged) {
+                    # 分頁模式固定清單區高度（補空行並保留頁碼列），篩選或翻頁後下方按鈕不會跳動
+                    for ($r = [Math]::Max(1, $pageCount); $r -lt $pageSz; $r++) { $lines.Add("") }
+                    $pageText = if ($pages -gt 1) { "  第 {0} / {1} 頁（[←/→] 翻頁）" -f ($pageIdx + 1), $pages } else { "" }
+                    $lines.Add((ConvertTo-AnsiText $pageText "DarkGray"))
                 }
-                $rowOffset++
-            }
-
-            for ($b = 0; $b -lt $btnCount; $b++) {
-                $btn          = $ActionButtons[$b]
-                $isBtnFocused = ($cursorRow -eq ($rowOffset + $b))
-                $kTag         = if ($btn.Key) { "[$($btn.Key)]" } else { "   " }
-                if ($isBtnFocused) {
-                    $activeDesc = [string]$btn.Desc
-                    Write-Host "  ▶ " -NoNewline -ForegroundColor Cyan
-                    Write-Host (Format-PadRight "$kTag $($btn.Label)" ($padWidth - 4)) -ForegroundColor Black -BackgroundColor Cyan
-                } else {
-                    Write-Host "    " -NoNewline
-                    Write-Host "$kTag " -NoNewline -ForegroundColor Yellow
-                    Write-Host (Format-PadRight $btn.Label ($padWidth - 9)) -ForegroundColor White
+                if ($totalRows -gt $pageCount) {
+                    if (-not $Multi) { $lines.Add("") }
+                    $lines.Add($divider)
                 }
+                for ($r = $pageCount; $r -lt $totalRows; $r++) { & $addRow $r }
+                $lines.Add($divider)
+                $rowY.Desc = $top + $lines.Count + 1
+                $lines.Add($descLine)
+                $lines.Add((ConvertTo-AnsiText (Format-PadRight $Hint $width) "DarkCyan"))
+                [Console]::Write((($lines | ForEach-Object { $_ + $eol }) -join [Environment]::NewLine) + [Environment]::NewLine + $script:AnsiMap.ClearDown)
             }
 
-            Write-Host (Get-LineDivider -Char "─") -ForegroundColor DarkGray
-            $descLine = if (-not [string]::IsNullOrWhiteSpace($activeDesc)) { "  說明：$activeDesc" } else { "" }
-            Write-Host (Format-PadRight $descLine $padWidth) -ForegroundColor Gray
-            $hintText = if ($isMulti) {
-                "  操作：[↑/↓] 移動  [Space] 勾選  [Enter] 確認  [←/→] 翻頁  [Esc] 返回"
-            } elseif (-not [string]::IsNullOrWhiteSpace($HintText)) {
-                $HintText
-            } else {
-                "  操作：[↑/↓] 移動游標   [Enter] 確認執行   [快捷鍵] 直接觸發"
-            }
-            Write-Host (Format-PadRight $hintText $padWidth) -ForegroundColor DarkCyan
+            $prevCursor  = $cursor
+            $fullDraw    = $false
+            $keyInfo     = [Console]::ReadKey($true)
+            $focusItem   = if ($cursor -lt $pageCount) { $Items[$startIdx + $cursor] } else { $null }
+            $pickedItems = @($picked | Sort-Object | ForEach-Object { $Items[$_] })
 
-            $keyInfo      = [Console]::ReadKey($true)
-            $pickedSorted = @($pickedSet | Sort-Object)
-
-            if ($null -ne $CustomKeyHandler) {
-                $customRes = & $CustomKeyHandler $keyInfo $currGlobalItemIdx $pickedSorted
-                if ($customRes -eq "RETURN_REFRESH") {
-                    $pickedSet.Clear()
-                    $needFullClr = $true
-                    continue
-                } elseif ($customRes -eq "RETURN") {
-                    return $null
-                }
+            if ($OnKey) {
+                $res = & $invoke $OnKey $keyInfo $focusItem $pickedItems
+                if ($res -contains "EXIT") { return $null }
+                if ($res.Count -gt 0) { $reload = $true; continue }
             }
 
+            $target = $null
             switch ($keyInfo.Key) {
-                ([ConsoleKey]::UpArrow) {
-                    do {
-                        $cursorRow = ($cursorRow - 1 + $totalRows) % $totalRows
-                    } while ($cursorRow -lt $pageCount -and $Items[$startIdx + $cursorRow].Separator)
-                }
-                ([ConsoleKey]::DownArrow) {
-                    do {
-                        $cursorRow = ($cursorRow + 1) % $totalRows
-                    } while ($cursorRow -lt $pageCount -and $Items[$startIdx + $cursorRow].Separator)
-                }
-                ([ConsoleKey]::LeftArrow) {
-                    if ($isMulti -and $totalPages -gt 1) {
-                        $pageIdx = ($pageIdx - 1 + $totalPages) % $totalPages
-                        $cursorRow = 0
-                        $needFullClr = $true
+                { $_ -in [ConsoleKey]::UpArrow, [ConsoleKey]::DownArrow } {
+                    $dir = if ($_ -eq [ConsoleKey]::UpArrow) { -1 } else { 1 }
+                    for ($g = 0; $g -lt $totalRows; $g++) {
+                        $cursor = ($cursor + $dir + $totalRows) % $totalRows
+                        if (-not (& $isSep $cursor)) { break }
                     }
                 }
-                ([ConsoleKey]::RightArrow) {
-                    if ($isMulti -and $totalPages -gt 1) {
-                        $pageIdx = ($pageIdx + 1) % $totalPages
-                        $cursorRow = 0
-                        $needFullClr = $true
+                { $_ -in [ConsoleKey]::LeftArrow, [ConsoleKey]::RightArrow } {
+                    if ($pages -gt 1) {
+                        $pageIdx  = ($pageIdx + $(if ($_ -eq [ConsoleKey]::LeftArrow) { -1 } else { 1 }) + $pages) % $pages
+                        $cursor   = 0
+                        $fullDraw = $true
                     }
                 }
-                ([ConsoleKey]::Spacebar) {
-                    if ($isMulti -and $cursorRow -lt $pageCount) {
-                        $oneBased = $startIdx + $cursorRow + 1
-                        if ($pickedSet.Contains($oneBased)) { [void]$pickedSet.Remove($oneBased) }
-                        else { [void]$pickedSet.Add($oneBased) }
+                { $_ -in [ConsoleKey]::Spacebar, [ConsoleKey]::Enter } {
+                    if ($Multi -and $null -ne $focusItem) {
+                        $gIdx = $startIdx + $cursor
+                        if (-not $picked.Remove($gIdx)) { [void]$picked.Add($gIdx) }
+                    } elseif ($_ -eq [ConsoleKey]::Enter) {
+                        if ($null -ne $focusItem) { $target = $focusItem }
+                        elseif ($Multi -and $cursor -eq $pageCount) {
+                            if ($picked.Count -gt 0 -and $OnExecute) { $target = @{ Action = $OnExecute } }
+                        } else { $target = $Buttons[$cursor - $pageCount - $execRows] }
                     }
                 }
                 ([ConsoleKey]::Escape) {
-                    if ($isMulti) { return $null }
-                }
-                ([ConsoleKey]::Enter) {
-                    if ($cursorRow -lt $pageCount) {
-                        if ($isMulti) {
-                            $oneBased = $startIdx + $cursorRow + 1
-                            if ($pickedSet.Contains($oneBased)) { [void]$pickedSet.Remove($oneBased) }
-                            else { [void]$pickedSet.Add($oneBased) }
-                        } else {
-                            $item = $Items[$startIdx + $cursorRow]
-                            if ($null -ne $item.Action) {
-                                try { [Console]::CursorVisible = $true } catch {}
-                                $res = & $item.Action
-                                try { [Console]::CursorVisible = $false } catch {}
-                                $needFullClr = $true
-                                if ($res -eq "EXIT") { return }
-                                if (-not $item.NoPause) { Wait-UserPause }
-                            }
-                        }
-                    } elseif ($hasExecRow -and $cursorRow -eq $pageCount) {
-                        if ($null -ne $OnExecuteSelected) {
-                            try { [Console]::CursorVisible = $true } catch {}
-                            $execRes = & $OnExecuteSelected $pickedSorted
-                            try { [Console]::CursorVisible = $false } catch {}
-                            $pickedSet.Clear()
-                            $needFullClr = $true
-                            if ($execRes -eq "RETURN") { return $null }
-                            if ($execRes -eq "RETURN_REFRESH") { return "REFRESH" }
-                        }
-                    } else {
-                        $btnIdx = $cursorRow - $pageCount - $(if ($hasExecRow) { 1 } else { 0 })
-                        if ($btnIdx -ge 0 -and $btnIdx -lt $btnCount) {
-                            $btn = $ActionButtons[$btnIdx]
-                            if ($null -ne $btn.Action) {
-                                try { [Console]::CursorVisible = $true } catch {}
-                                $btnRes = if ($isMulti) { & $btn.Action $pickedSorted } else { & $btn.Action }
-                                try { [Console]::CursorVisible = $false } catch {}
-                                $needFullClr = $true
-                                if ($btnRes -in @("EXIT", "RETURN")) { return $null }
-                                if ($btnRes -eq "RETURN_REFRESH") { return "REFRESH" }
-                                if (-not $isMulti -and -not $btn.NoPause) { Wait-UserPause }
-                            }
-                        }
-                    }
+                    if (-not $NoEscape) { return $null }
                 }
                 default {
-                    $chStr = ([string]$keyInfo.KeyChar).ToUpperInvariant()
-                    if (-not [string]::IsNullOrWhiteSpace($chStr)) {
-                        $handled = $false
-                        if (-not $isMulti) {
-                            for ($p = 0; $p -lt $pageCount; $p++) {
-                                $cand = $Items[$startIdx + $p]
-                                if (-not $cand.Separator -and $cand.Key -and ($cand.Key.ToUpperInvariant() -eq $chStr) -and $null -ne $cand.Action) {
-                                    $cursorRow = $p
-                                    try { [Console]::CursorVisible = $true } catch {}
-                                    $res = & $cand.Action
-                                    try { [Console]::CursorVisible = $false } catch {}
-                                    $needFullClr = $true
-                                    if ($res -eq "EXIT") { return }
-                                    if (-not $cand.NoPause) { Wait-UserPause }
-                                    $handled = $true
-                                    break
-                                }
-                            }
-                        }
-                        if (-not $handled) {
-                            foreach ($btn in $ActionButtons) {
-                                if ($btn.Key -and ($btn.Key.ToUpperInvariant() -eq $chStr) -and $null -ne $btn.Action) {
-                                    try { [Console]::CursorVisible = $true } catch {}
-                                    $btnRes = if ($isMulti) { & $btn.Action $pickedSorted } else { & $btn.Action }
-                                    try { [Console]::CursorVisible = $false } catch {}
-                                    $needFullClr = $true
-                                    if ($btnRes -in @("EXIT", "RETURN")) { return $null }
-                                    if ($btnRes -eq "RETURN_REFRESH") { return "REFRESH" }
-                                    if (-not $isMulti -and -not $btn.NoPause) { Wait-UserPause }
-                                    break
-                                }
-                            }
-                        }
+                    $ch = ([string]$keyInfo.KeyChar).ToUpperInvariant()
+                    if ($ch.Trim()) {
+                        $pool   = @(if (-not $Multi) { $Items }) + $Buttons
+                        $target = $pool | Where-Object { $_ -and $_.Key -and ([string]$_.Key).ToUpperInvariant() -eq $ch } | Select-Object -First 1
                     }
                 }
             }
+
+            if ($null -ne $target) {
+                if (-not $target.Action) { return $target }
+                if ((& $invoke $target.Action $pickedItems) -contains "EXIT") { return $null }
+                $reload = $true
+            }
         }
     } finally {
-        try { [Console]::CursorVisible = $origVisible } catch {}
+        [Console]::CursorVisible = $true
     }
 }
 
-# 相容轉接包裝（讓 ui_launcher.ps1 與 ui_updater.ps1 無需修改即可呼叫統一引擎）
-function Invoke-CursorMenu {
+# 簡易單選對話框：Options 為 @(@{ Key; Label; Desc; Value })，回傳選中的 Value，取消則回傳 $null
+function Select-MenuOption {
     param(
         [string]$Subtitle = "",
-        [array]$MenuItems = @(),
-        [array]$FooterItems = @(),
-        [scriptblock]$RenderHeaderExtra = $null,
+        [array]$Options = @(),
+        [scriptblock]$Header = $null,
+        [string]$CancelLabel = "取消",
+        [string]$CancelDesc = "不做任何變更",
         [string]$RootDir = $env:PORTABLE_DEV_ROOT
     )
-    Invoke-InteractiveMenu `
-        -SelectionMode "Single" `
-        -Subtitle $Subtitle `
-        -Items $MenuItems `
-        -ActionButtons $FooterItems `
-        -RenderHeaderExtra $RenderHeaderExtra `
-        -RootDir $RootDir
-}
-
-function Invoke-MultiSelectMenu {
-    param(
-        [string]$Subtitle = "",
-        [array]$Items = @(),
-        [int]$PageSize = 10,
-        [string]$RootDir = $env:PORTABLE_DEV_ROOT,
-        [scriptblock]$RenderHeaderExtra = $null,
-        [scriptblock]$FormatItem = $null,
-        [string]$ExecutePrefix = "執行已勾選項目：",
-        [scriptblock]$OnExecuteSelected = $null,
-        [array]$ActionButtons = @(),
-        [scriptblock]$CustomKeyHandler = $null
-    )
-    return (Invoke-InteractiveMenu `
-        -SelectionMode "Multi" `
-        -Subtitle $Subtitle `
-        -Items $Items `
-        -PageSize $PageSize `
-        -RootDir $RootDir `
-        -RenderHeaderExtra $RenderHeaderExtra `
-        -FormatItem $FormatItem `
-        -ExecutePrefix $ExecutePrefix `
-        -OnExecuteSelected $OnExecuteSelected `
-        -ActionButtons $ActionButtons `
-        -CustomKeyHandler $CustomKeyHandler)
+    $choice = Invoke-InteractiveMenu -Subtitle $Subtitle -Items $Options -Header $Header -RootDir $RootDir `
+                                     -Buttons @(New-ExitButton -Label $CancelLabel -Desc $CancelDesc)
+    if ($null -ne $choice) { return $choice.Value }
+    return $null
 }
 
 if ($MyInvocation.MyCommand.ScriptBlock.Module) {
+    # 匯出清單需放在變數中：dev_build.ps1 封裝時只移除 Export-ModuleMember 這一行
     $exports = @(
-        "Get-DisplayWidth", "Format-PadRight", "Get-LineDivider",
-        "Write-Status", "Show-Header", "Write-StepBanner", "Show-EnvironmentReport", "Wait-UserPause",
-        "Confirm-CursorYesNo", "Invoke-InteractiveMenu", "Invoke-CursorMenu", "Invoke-MultiSelectMenu"
+        "Get-DisplayWidth", "Format-PadRight", "Get-UiContentWidth", "Get-LineDivider",
+        "Write-Status", "Show-Header", "Show-Screen", "Write-InfoLine", "Write-StepBanner", "Show-EnvironmentReport", "Wait-UserPause",
+        "Confirm-CursorYesNo", "New-ExitButton", "Invoke-InteractiveMenu", "Select-MenuOption"
     )
     Export-ModuleMember -Function $exports
 }
-

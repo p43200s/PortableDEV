@@ -262,12 +262,25 @@ function global:Sync-OpenCodeConfig {
 
     if (-not $oc.ContainsKey('$schema')) { $oc['$schema'] = "https://opencode.ai/config.json" }
 
-    # 僅同步 Models\ 內「已下載」的模型
+    # 僅同步 Models\ 內「已下載」的模型，並明確宣告 context 與 output 上限避免 OpenCode 誤判截斷
     $modelsDir = Get-ModelsDir -RootDir $RootDir
+    $ctxLimit  = [int]$srvCfg.CtxSize
+    $outLimit  = if ($srvCfg.ContainsKey("OutputLimit") -and [int]$srvCfg.OutputLimit -gt 0) {
+        [int]$srvCfg.OutputLimit
+    } else {
+        [Math]::Min(16384, [Math]::Floor($ctxLimit / 4))
+    }
+
     $modelMap  = @{}
     foreach ($m in $cfg.Models) {
         if (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) {
-            $modelMap[$m.Id] = @{ name = [string]$m.Name }
+            $modelMap[$m.Id] = @{
+                name  = [string]$m.Name
+                limit = @{
+                    context = $ctxLimit
+                    output  = $outLimit
+                }
+            }
         }
     }
 
@@ -465,8 +478,9 @@ function global:Start-LlamaServerBackground {
     }
 
     # 4. 組合 llama-server 參數
-    $inv     = [System.Globalization.CultureInfo]::InvariantCulture
-    $tempStr = ([double]$srv.Temp).ToString($inv)
+    $inv        = [System.Globalization.CultureInfo]::InvariantCulture
+    $tempStr    = ([double]$srv.Temp).ToString($inv)
+    $penaltyStr = ([double]$srv.RepeatPenalty).ToString($inv)
     $argList = @(
         "-m", "`"$modelPath`"",
         "--alias", [string]$active.Id,
@@ -479,6 +493,7 @@ function global:Start-LlamaServerBackground {
         "-ctv", [string]$srv.CacheTypeV,
         "-np", [string]$srv.Parallel,
         "--temp", $tempStr,
+        "--repeat-penalty", $penaltyStr,
         "--jinja"
     )
     $argText = $argList -join " "
@@ -570,9 +585,7 @@ function global:Invoke-LlamaServiceToggle {
     # 主選單 [L]：一鍵切換背景推論服務狀態
     param([string]$RootDir = $env:PORTABLE_DEV_ROOT)
 
-    Clear-Host
-    Show-Header -Subtitle "Llama 服務開關" -RootDir $RootDir
-    Write-Host ""
+    Show-Screen -Subtitle "Llama 服務開關" -RootDir $RootDir
 
     try {
         $info = Get-LlamaRuntimeInfo -RootDir $RootDir -NoCache

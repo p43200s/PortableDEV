@@ -17,66 +17,27 @@ try {
     Initialize-PortableDirs -RootDir $RootDir
     Invoke-SelfUpdateCheck -RootDir $RootDir -SilentIfLatest
 
-    function Get-EnvironmentSummary {
-        param([string]$RootDir)
-        $toolsCfg    = Get-ToolsConfig -RootDir $RootDir
-        $stateCache  = Get-ToolState -RootDir $RootDir
-        $orderedKeys = @($toolsCfg.Keys | Sort-Object { if ($toolsCfg[$_].Order) { $toolsCfg[$_].Order } else { 999 } })
-
-        $enabledAgents = @()
-
-        foreach ($k in $orderedKeys) {
-            if (Test-ToolEnabled -RootDir $RootDir -ToolKey $k -StateCache $stateCache) {
-                $meta = $toolsCfg[$k]
-                if ($meta.Category -eq "Agent") {
-                    $enabledAgents += $meta.Name
-                }
-            }
-        }
-
-        $llama = Get-LlamaDashboardInfo -RootDir $RootDir
-
-        return @{
-            AgentsText   = if ($enabledAgents.Count -gt 0) { $enabledAgents -join "、" } else { "無（可至管理中心安裝或啟用）" }
-            LlamaText    = $llama.AddressText
-            LlamaColor   = $llama.AddressColor
-            ModelText    = $llama.ModelText
-            ModelColor   = $llama.ModelColor
-        }
+    # 呼叫統一執行期服務（單檔模式為記憶體函式，開發模式為外部腳本）
+    function Invoke-Runtime {
+        param([hashtable]$Params)
+        if (Get-Command "Invoke-SvcRuntime" -ErrorAction SilentlyContinue) { Invoke-SvcRuntime @Params }
+        else { & (Join-Path $PSScriptRoot "svc_runtime.ps1") @Params }
     }
 
     function Start-EnvironmentProfile {
         param([string]$Choice)
 
+        $devTools   = @("git", "jdk25", "uv", "nodejs", "agy", "codex", "claude", "opencode")
         $profileMap = @{
-            "1" = @{
-                Title    = "Portable VS Code"
-                Tools    = @("git", "jdk25", "uv", "nodejs", "agy", "codex", "claude", "opencode", "vscode")
-                Required = @("vscode")
-            }
-            "2" = @{
-                Title    = "Portable Dev CMD"
-                Tools    = @("git", "jdk25", "uv", "nodejs", "agy", "codex", "claude", "opencode")
-                Required = @()
-            }
-            "3" = @{
-                Title    = "Portable Dev PS"
-                Tools    = @("git", "jdk25", "uv", "nodejs", "agy", "codex", "claude", "opencode")
-                Required = @()
-            }
-            "4" = @{
-                Title    = "Portable Android Debug [JDK 17]"
-                Tools    = @("git", "jdk17", "uv", "nodejs", "android")
-                Required = @("android", "jdk17")
-            }
+            "1" = @{ Title = "Portable VS Code";                Tools = $devTools + "vscode";                         Required = @("vscode") }
+            "2" = @{ Title = "Portable Dev CMD";                Tools = $devTools;                                    Required = @() }
+            "3" = @{ Title = "Portable Dev PS";                 Tools = $devTools;                                    Required = @() }
+            "4" = @{ Title = "Portable Android Debug [JDK 17]"; Tools = @("git", "jdk17", "uv", "nodejs", "android"); Required = @("android", "jdk17") }
         }
-
         if (-not $profileMap.ContainsKey($Choice)) { return }
 
         $selected = $profileMap[$Choice]
-        Clear-Host
-        Show-Header -Subtitle $selected.Title -RootDir $RootDir
-        Write-Host ""
+        Show-Screen -Subtitle $selected.Title -RootDir $RootDir
         Write-Status -Level "INFO" -Message "正在掛載 $($selected.Title)..."
 
         try {
@@ -95,11 +56,7 @@ try {
 
             switch ($Choice) {
                 "1" {
-                    if (Get-Command "Invoke-SvcRuntime" -ErrorAction SilentlyContinue) {
-                        Invoke-SvcRuntime -RootDir $RootDir -Target "vscode" -Action "launch" -WorkspaceDir $wsDir
-                    } else {
-                        & (Join-Path $PSScriptRoot "svc_runtime.ps1") -RootDir $RootDir -Target "vscode" -Action "launch" -WorkspaceDir $wsDir
-                    }
+                    Invoke-Runtime @{ RootDir = $RootDir; Target = "vscode"; Action = "launch"; WorkspaceDir = $wsDir }
 
                     # 主視窗一律留守：作為 llama-server 唯一的生命週期守護者，並可隨時回主選單啟停服務或切換模型
                     Write-Host ""
@@ -118,13 +75,7 @@ try {
                     Start-Process -FilePath "cmd.exe" -ArgumentList "/k `"title $($selected.Title)`"" -WorkingDirectory $wsDir -NoNewWindow -Wait
                 }
                 { $_ -in "3", "4" } {
-                    if ($Choice -eq "4") {
-                        if (Get-Command "Invoke-SvcRuntime" -ErrorAction SilentlyContinue) {
-                            Invoke-SvcRuntime -RootDir $RootDir -Target "android" -Action "sync"
-                        } else {
-                            & (Join-Path $PSScriptRoot "svc_runtime.ps1") -RootDir $RootDir -Target "android" -Action "sync"
-                        }
-                    }
+                    if ($Choice -eq "4") { Invoke-Runtime @{ RootDir = $RootDir; Target = "android"; Action = "sync" } }
                     Write-Status -Level "OK" -Message "已進入 PowerShell 環境（輸入 exit 可返回主選單）`n"
                     Start-Process -FilePath "powershell.exe" -ArgumentList "-NoLogo -NoProfile -NoExit -Command `"`$Host.UI.RawUI.WindowTitle = '$($selected.Title)'`"" -WorkingDirectory $wsDir -NoNewWindow -Wait
                 }
@@ -141,71 +92,40 @@ try {
     $Host.UI.RawUI.WindowTitle = "$($appCfg.AppName) v$appVer (Portable Dev)"
 
     $mainMenuItems = @(
-        @{
-            Key     = "1"
-            Label   = "VS Code"
-            Desc    = "啟動可攜版 VS Code"
-            Action  = { Start-EnvironmentProfile -Choice "1" }
-            NoPause = $true
-        }
-        @{
-            Key     = "2"
-            Label   = "CMD 控制台"
-            Desc    = "開啟可攜式 CMD 終端機"
-            Action  = { Start-EnvironmentProfile -Choice "2" }
-            NoPause = $true
-        }
-        @{
-            Key     = "3"
-            Label   = "PowerShell"
-            Desc    = "開啟可攜式 PowerShell 終端機"
-            Action  = { Start-EnvironmentProfile -Choice "3" }
-            NoPause = $true
-        }
-        @{
-            Key     = "4"
-            Label   = "Android 除錯"
-            Desc    = "強制掛載 OpenJDK 17 與 Android CLI"
-            Action  = { Start-EnvironmentProfile -Choice "4" }
-            NoPause = $true
-        }
+        @{ Key = "1"; Label = "VS Code";      Desc = "啟動可攜版 VS Code";                 Action = { Start-EnvironmentProfile -Choice "1" } }
+        @{ Key = "2"; Label = "CMD 控制台";   Desc = "開啟可攜式 CMD 終端機";              Action = { Start-EnvironmentProfile -Choice "2" } }
+        @{ Key = "3"; Label = "PowerShell";   Desc = "開啟可攜式 PowerShell 終端機";       Action = { Start-EnvironmentProfile -Choice "3" } }
+        @{ Key = "4"; Label = "Android 除錯"; Desc = "強制掛載 OpenJDK 17 與 Android CLI"; Action = { Start-EnvironmentProfile -Choice "4" } }
         @{ Separator = $true }
         @{
-            Key     = "L"
-            Label   = "啟動/停止 Llama"
-            Desc    = "一鍵切換本地端 llama-server 背景推論服務（隨時載入或釋放 VRAM）"
-            Action  = { Invoke-LlamaServiceToggle -RootDir $RootDir }
-            NoPause = $true
+            Key = "L"; Label = "啟動/停止 Llama"
+            Desc = "一鍵切換本地端 llama-server 背景推論服務（隨時載入或釋放 VRAM）"
+            Action = { Invoke-LlamaServiceToggle -RootDir $RootDir }
         }
         @{
-            Key     = "M"
-            Label   = "本地端 AI 管理"
-            Desc    = "管理 GGUF 模型下載、單選啟用、編輯資訊與四檔 VRAM 參數"
-            Action  = { & (Join-Path $PSScriptRoot "ui_ai_manager.ps1") }
-            NoPause = $true
+            Key = "M"; Label = "本地端 AI 管理"
+            Desc = "管理 GGUF 模型下載、單選啟用、編輯資訊與四檔 VRAM 參數"
+            Action = { & (Join-Path $PSScriptRoot "ui_ai_manager.ps1") }
         }
         @{
-            Key     = "U"
-            Label   = "工具管理中心"
-            Desc    = "進行工具的安裝、更新、移除與啟用/停用"
-            Action  = { & (Join-Path $PSScriptRoot "ui_updater.ps1") }
-            NoPause = $true
+            Key = "U"; Label = "工具管理中心"
+            Desc = "進行工具的安裝、更新、移除與啟用/停用"
+            Action = { & (Join-Path $PSScriptRoot "ui_tool_manager.ps1") }
         }
-    )
-
-    $mainFooterItems = @(
-        @{ Key = "0"; Label = "離開系統"; Desc = "關閉可攜式開發環境啟動器"; Action = { return "EXIT" }; NoPause = $true }
     )
 
     $renderMainDashboard = {
-        $summary = Get-EnvironmentSummary -RootDir $RootDir
-        $div     = Get-LineDivider
-        Write-Host "  Llama 位址  ：" -NoNewline -ForegroundColor DarkCyan
-        Write-Host $summary.LlamaText -ForegroundColor $summary.LlamaColor
-        Write-Host "  啟用模型    ：" -NoNewline -ForegroundColor DarkCyan
-        Write-Host $summary.ModelText -ForegroundColor $summary.ModelColor
-        Write-Host "  已啟用代理  ：$($summary.AgentsText)" -ForegroundColor DarkCyan
-        Write-Host $div -ForegroundColor DarkCyan
+        $toolsCfg   = Get-ToolsConfig -RootDir $RootDir
+        $stateCache = Get-ToolState -RootDir $RootDir
+        $agents     = @($toolsCfg.Keys | Sort-Object { $toolsCfg[$_].Order } |
+                        Where-Object { $toolsCfg[$_].Category -eq "Agent" -and (Test-ToolEnabled -RootDir $RootDir -ToolKey $_ -StateCache $stateCache) } |
+                        ForEach-Object { $toolsCfg[$_].Name })
+        $llama      = Get-LlamaDashboardInfo -RootDir $RootDir
+
+        Write-InfoLine -Label "Llama 位址" -Value $llama.AddressText -Color $llama.AddressColor
+        Write-InfoLine -Label "啟用模型" -Value $llama.ModelText -Color $llama.ModelColor
+        Write-InfoLine -Label "已啟用代理" -Value $(if ($agents.Count -gt 0) { $agents -join "、" } else { "無（可至管理中心安裝或啟用）" }) -Color "DarkCyan"
+        Write-Host (Get-LineDivider) -ForegroundColor DarkCyan
     }
 
     # 啟動時若上次異常中斷遺留孤兒 llama-server，先行偵測並掛上回收機制
@@ -214,12 +134,8 @@ try {
     }
 
     try {
-        Invoke-CursorMenu `
-            -Subtitle "主選單" `
-            -MenuItems $mainMenuItems `
-            -FooterItems $mainFooterItems `
-            -RenderHeaderExtra $renderMainDashboard `
-            -RootDir $RootDir
+        Invoke-InteractiveMenu -Subtitle "主選單" -Items $mainMenuItems -Header $renderMainDashboard -RootDir $RootDir -NoEscape `
+            -Buttons @(New-ExitButton -Label "離開系統" -Desc "關閉可攜式開發環境啟動器")
     } finally {
         # [0] 離開系統 / 執行期例外：保證回收推論程序，解除 .gguf 與 CUDA DLL 檔案鎖定
         [void](Stop-LlamaServerBackground -RootDir $RootDir -Quiet)

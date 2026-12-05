@@ -1,6 +1,6 @@
 ﻿@{
     AppName = "可攜式開發環境啟動器"
-    AppVer  = "0.5.0"
+    AppVer  = "0.5.1"
 
     # 定義分類顯示名稱與篩選循環順序
     Categories = @{
@@ -218,7 +218,7 @@
         PreferredPort    = 8080
         PortScanRange    = 50
         ApiKey           = "sk-local-portabledev"
-        DefaultProfile   = "8_16G"
+        DefaultProfile   = "12_16G"
         HealthTimeoutSec = 240
     }
 
@@ -226,23 +226,23 @@
     VramProfiles = @{
         "8G" = @{
             Order = 10; Label = "8G"
-            GpuLayers = 24; CtxSize = 16384; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.2
-            Desc = "8GB VRAM 顯卡（如 RTX 4060 / 3070）：部分卸載、16K 上下文；MoE 模型採混合推論"
+            GpuLayers = 24; CtxSize = 16384; OutputLimit = 8192; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.25; RepeatPenalty = 1.05
+            Desc = "部分卸載、16K 上下文；MoE 模型採混合推論"
         }
-        "8_16G" = @{
-            Order = 20; Label = "8~16G"
-            GpuLayers = 99; CtxSize = 24576; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.2
-            Desc = "12~16GB VRAM 顯卡（如 RTX 4070 / 4060 Ti 16G / 4080）：全顯卡加速、24K 上下文（主力甜蜜點）"
+        "12_16G" = @{
+            Order = 20; Label = "12~16G"
+            GpuLayers = 99; CtxSize = 32768; OutputLimit = 12288; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.25; RepeatPenalty = 1.05
+            Desc = "全顯卡加速、32K 上下文"
         }
-        "16_24G" = @{
-            Order = 30; Label = "16~24G"
-            GpuLayers = 99; CtxSize = 32768; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.2
-            Desc = "20~24GB VRAM 顯卡（如 RTX 3090 / 4090 / 7900 XTX）：全顯卡加速、32K 上下文"
+        "20_24G" = @{
+            Order = 30; Label = "20~24G"
+            GpuLayers = 99; CtxSize = 65536; OutputLimit = 16384; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.25; RepeatPenalty = 1.05
+            Desc = "全顯卡加速、q8_0 KV 快取、64K 超長上下文"
         }
-        "GT_24G" = @{
-            Order = 40; Label = "大於 24G"
-            GpuLayers = 99; CtxSize = 65536; FlashAttn = "on"; CacheTypeK = "f16"; CacheTypeV = "f16"; Parallel = 1; Temp = 0.2
-            Desc = "32GB+ 專業卡或雙卡環境：無損 f16 KV 快取、64K 超長上下文"
+        "32G" = @{
+            Order = 40; Label = "32G 以上"
+            GpuLayers = 99; CtxSize = 131072; OutputLimit = 32768; FlashAttn = "on"; CacheTypeK = "q8_0"; CacheTypeV = "q8_0"; Parallel = 1; Temp = 0.25; RepeatPenalty = 1.05
+            Desc = "專業卡或雙卡環境：128K 極長上下文，適合大型專案重構"
         }
     }
 
@@ -251,28 +251,28 @@
         @{
             Id       = "gemma4-26b-a4b"
             Name     = "Gemma 4 26B A4B (Q4_K_M)"
-            Desc     = "Google 最新 MoE 架構（總參 26B、激活 4B），推理速度極快且邏輯嚴謹（約 16.6GB，Unsloth UD-Q4_K_M 動態量化）"
+            Desc     = "Google 最新 MoE 架構，推理速度極快且邏輯嚴謹（約 16.6GB）"
             FileName = "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
             Url      = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
         }
         @{
             Id       = "qwen3-coder-30b-a3b"
             Name     = "Qwen3-Coder-30B-A3B (Q4_K_M)"
-            Desc     = "阿里雲專為程式設計打造的 MoE 程式碼模型（總參 30B、激活 3B），工具呼叫表現極佳（約 18.6GB）"
+            Desc     = "阿里雲專為程式設計打造的 MoE 程式碼模型（約 18.6GB）"
             FileName = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
             Url      = "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
         }
         @{
             Id       = "deepseek-r1-distill-qwen-7b"
             Name     = "DeepSeek-R1-Distill-Qwen-7B (Q4_K_M)"
-            Desc     = "具備深度思維鏈（CoT）推理能力的輕量模型（約 4.7GB），適合 8G 顯卡全載入除錯"
+            Desc     = "具備深度思維鏈（CoT）推理能力的輕量模型（約 4.7GB）"
             FileName = "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf"
             Url      = "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf"
         }
         @{
             Id       = "devstral-small-24b"
             Name     = "Devstral-Small 24B (Q4_K_M)"
-            Desc     = "Mistral 專為 SWE-Agent 訓練的軟體工程代理模型（Devstral Small 2，約 14.3GB），與 OpenCode 工具鏈相容性高"
+            Desc     = "Mistral 專為 SWE-Agent 訓練的軟體工程代理模型（約 14.3GB）"
             FileName = "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
             Url      = "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
         }

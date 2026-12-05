@@ -125,33 +125,17 @@ $installedShort   = ($variantDefs | Where-Object { $_.Key -eq $installedVariant 
 # 已安裝的後端排在第一位，直接按 Enter 即為「維持原後端更新」
 $orderedDefs = @($variantDefs | Sort-Object { if ($_.Key -eq $installedVariant) { 0 } else { 1 } }, { $_.Order })
 
-$pick      = @{ Key = $null }
-$menuItems = @()
-$numKey    = 0
-foreach ($d in $orderedDefs) {
+$numKey  = 0
+$options = foreach ($d in $orderedDefs) {
     $numKey++
-    $dk       = [string]$d.Key
     $descText = [string]$d.Desc
-    if ($dk -eq $installedVariant) { $descText += "（目前已安裝）" }
-    $menuItems += @{
-        Key     = "$numKey"
-        Label   = [string]$d.Label
-        Desc    = $descText
-        Action  = { $pick.Key = $dk; return "EXIT" }.GetNewClosure()
-        NoPause = $true
-    }
+    if ($d.Key -eq $installedVariant) { $descText += "（目前已安裝）" }
+    @{ Key = "$numKey"; Label = [string]$d.Label; Desc = $descText; Value = [string]$d.Key }
 }
-$menuFooter = @(
-    @{ Key = "0"; Label = "取消"; Desc = "取消安裝 llama.cpp"; Action = { return "RETURN" }; NoPause = $true }
-)
 
-Invoke-InteractiveMenu `
-    -SelectionMode "Single" `
-    -Subtitle "安裝 llama.cpp - 選擇運算後端" `
-    -Items $menuItems `
-    -ActionButtons $menuFooter `
-    -RootDir $RootDir `
-    -RenderHeaderExtra {
+$pickedKey = Select-MenuOption -Subtitle "安裝 llama.cpp - 選擇運算後端" -Options @($options) -RootDir $RootDir `
+    -CancelDesc "取消安裝 llama.cpp" `
+    -Header {
         Write-Host "  最新版本：$latestTag" -ForegroundColor Cyan
         if ($installed) {
             $curText = if ($installedVariant) { "$installedVer [$installedShort]" } else { "$installedVer（未記錄後端）" }
@@ -160,12 +144,12 @@ Invoke-InteractiveMenu `
         Write-Host "  選擇原則：NVIDIA 顯卡優先 CUDA（依驅動版本選 12 或 13）；AMD / Intel 或不確定時請選 Vulkan" -ForegroundColor DarkGray
     }
 
-if (-not $pick.Key) {
+if (-not $pickedKey) {
     Write-Status -Level "SKIP" -Message "已取消 $($meta.Name) 安裝。"
     return
 }
 
-$def = $variantDefs | Where-Object { $_.Key -eq $pick.Key } | Select-Object -First 1
+$def = $variantDefs | Where-Object { $_.Key -eq $pickedKey } | Select-Object -First 1
 
 # 最新建置的 Windows 發行檔可能仍在上傳中，找不到所需後端時往前回溯數個建置
 $plan    = $null
@@ -193,31 +177,18 @@ Write-Status -Level "INFO" -Message "選定後端：$($plan.Detail)（$($plan.Ma
 
 if ($installed -and $installedVariant -and ($installedVariant -ne $def.Key)) {
     # 切換硬體後端：禁止直接覆蓋，以免 CUDA / Vulkan DLL 互相衝突
-    $sw = @{ Go = $false }
-    $swItems = @(
-        @{
-            Key     = "1"
-            Label   = "清除舊版後重裝"
-            Desc    = "先停止背景服務並徹底清除 apps\$($meta.Dir) 內的 $installedShort 後端，再安裝 $($def.Short)（Models 內的模型與設定不受影響）"
-            Action  = { $sw.Go = $true; return "EXIT" }.GetNewClosure()
-            NoPause = $true
-        }
-    )
-    $swFooter = @(
-        @{ Key = "0"; Label = "取消操作"; Desc = "保留目前的 $installedShort 後端，不做任何變更"; Action = { return "RETURN" }; NoPause = $true }
-    )
-    Invoke-InteractiveMenu `
-        -SelectionMode "Single" `
-        -Subtitle "切換 llama.cpp 運算後端" `
-        -Items $swItems `
-        -ActionButtons $swFooter `
-        -RootDir $RootDir `
-        -RenderHeaderExtra {
+    $switchGo = Select-MenuOption -Subtitle "切換 llama.cpp 運算後端" -RootDir $RootDir `
+        -CancelLabel "取消操作" -CancelDesc "保留目前的 $installedShort 後端，不做任何變更" `
+        -Options @(@{
+            Key = "1"; Label = "清除舊版後重裝"; Value = "GO"
+            Desc = "先停止背景服務並徹底清除 apps\$($meta.Dir) 內的 $installedShort 後端，再安裝 $($def.Short)（Models 內的模型與設定不受影響）"
+        }) `
+        -Header {
             Write-Host "  目前已安裝：$installedVer [$installedShort]" -ForegroundColor Cyan
             Write-Host "  欲切換為　：$latestTag [$($def.Short)]" -ForegroundColor Cyan
             Write-Host "  為避免不同運算後端的 DLL 互相衝突，不允許直接覆蓋安裝，請選擇處理方式：" -ForegroundColor Yellow
         }
-    if (-not $sw.Go) {
+    if (-not $switchGo) {
         Write-Status -Level "SKIP" -Message "已取消切換後端，維持目前的 $installedShort 安裝。"
         return
     }

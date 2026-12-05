@@ -6,7 +6,7 @@ param([string]$RootDir = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = "Stop"
 
 $srcDir     = Join-Path $RootDir "_src"
-$psdPath    = Join-Path $srcDir "sys_tools.psd1"
+$psdPath    = Join-Path $srcDir "sys_config.psd1"
 $psdRaw     = Get-Content -LiteralPath $psdPath -Raw -Encoding UTF8
 # 以 UTF-8 文字解析 psd1（不依賴 BOM，避免 PowerShell 5.1 以 Big5 誤讀中文字串）
 $psdAst     = [System.Management.Automation.Language.Parser]::ParseInput($psdRaw, [ref]$null, [ref]$null)
@@ -20,7 +20,7 @@ Write-Host "[INFO] 正在組裝單一執行檔 ($batName)..." -ForegroundColor C
 
 $chunks = [System.Collections.Generic.List[string]]::new()
 
-# 1. 注入全域設定檔快取，免除執行期讀取外部 sys_tools.psd1
+# 1. 注入全域設定檔快取，免除執行期讀取外部 sys_config.psd1
 $chunks.Add('$global:PortableAppConfig = ' + $psdRaw.Trim())
 
 # 2. 按相依順序合併核心 .psm1 模組（移除 Export-ModuleMember 使其成為全域函式）
@@ -68,7 +68,7 @@ $svcAiRaw = Get-Content -LiteralPath $svcAiPath -Raw -Encoding UTF8
 $chunks.Add("# --- svc_ai_runtime.ps1 ---")
 $chunks.Add($svcAiRaw.Trim())
 
-# 5. 合併獨立功能腳本（sys_updater.ps1 直接注入全域函式；ui_updater.ps1 封裝為 Show-ToolUpdaterMenu）
+# 5. 合併獨立功能腳本（sys_updater.ps1 直接注入全域函式；ui_tool_manager.ps1 封裝為 Show-ToolManagerMenu）
 $sysUpdaterPath = Join-Path $srcDir "sys_updater.ps1"
 if (Test-Path $sysUpdaterPath) {
     $sysUpdaterRaw = Get-Content -LiteralPath $sysUpdaterPath -Raw -Encoding UTF8
@@ -76,15 +76,15 @@ if (Test-Path $sysUpdaterPath) {
     $chunks.Add($sysUpdaterRaw.Trim())
 }
 
-$uiUpdaterPath = Join-Path $srcDir "ui_updater.ps1"
-if (-not (Test-Path $uiUpdaterPath)) {
-    throw "找不到工具管理中心腳本: $uiUpdaterPath"
+$uiToolMgrPath = Join-Path $srcDir "ui_tool_manager.ps1"
+if (-not (Test-Path $uiToolMgrPath)) {
+    throw "找不到工具管理中心腳本: $uiToolMgrPath"
 }
-$uiUpdaterRaw = Get-Content -LiteralPath $uiUpdaterPath -Raw -Encoding UTF8
-$chunks.Add("# --- ui_updater.ps1 -> Show-ToolUpdaterMenu ---")
-$chunks.Add("function global:Show-ToolUpdaterMenu {`r`n$($uiUpdaterRaw.Trim())`r`n}")
+$uiToolMgrRaw = Get-Content -LiteralPath $uiToolMgrPath -Raw -Encoding UTF8
+$chunks.Add("# --- ui_tool_manager.ps1 -> Show-ToolManagerMenu ---")
+$chunks.Add("function global:Show-ToolManagerMenu {`r`n$($uiToolMgrRaw.Trim())`r`n}")
 
-$updaterCallPattern = '&\s*\(Join-Path\s+\$PSScriptRoot\s+"ui_updater\.ps1"\)'
+$toolMgrCallPattern = '&\s*\(Join-Path\s+\$PSScriptRoot\s+"ui_tool_manager\.ps1"\)'
 
 # 5b. 將本地端 AI 管理中心 ui_ai_manager.ps1 封裝為 Show-AiManagerMenu（其內部跳轉 [U] 亦改為記憶體函式）
 $uiAiPath = Join-Path $srcDir "ui_ai_manager.ps1"
@@ -92,14 +92,14 @@ if (-not (Test-Path $uiAiPath)) {
     throw "找不到本地端 AI 管理中心腳本: $uiAiPath"
 }
 $uiAiRaw = Get-Content -LiteralPath $uiAiPath -Raw -Encoding UTF8
-$uiAiRaw = $uiAiRaw -replace $updaterCallPattern, 'Show-ToolUpdaterMenu'
+$uiAiRaw = $uiAiRaw -replace $toolMgrCallPattern, 'Show-ToolManagerMenu'
 $chunks.Add("# --- ui_ai_manager.ps1 -> Show-AiManagerMenu ---")
 $chunks.Add("function global:Show-AiManagerMenu {`r`n$($uiAiRaw.Trim())`r`n}")
 
-# 6. 放入主進入點 ui_launcher.ps1，將呼叫外部 ui_updater.ps1 / ui_ai_manager.ps1 替換為記憶體函式呼叫
+# 6. 放入主進入點 ui_launcher.ps1，將呼叫外部 ui_tool_manager.ps1 / ui_ai_manager.ps1 替換為記憶體函式呼叫
 $launcherRaw = Get-Content -LiteralPath (Join-Path $srcDir "ui_launcher.ps1") -Raw -Encoding UTF8
 $launcherRaw = $launcherRaw -replace '(?s)# <DEV_ONLY_START>.*?# <DEV_ONLY_END>\r?\n?', ''
-$launcherRaw = $launcherRaw -replace $updaterCallPattern, 'Show-ToolUpdaterMenu'
+$launcherRaw = $launcherRaw -replace $toolMgrCallPattern, 'Show-ToolManagerMenu'
 $launcherRaw = $launcherRaw -replace '&\s*\(Join-Path\s+\$PSScriptRoot\s+"ui_ai_manager\.ps1"\)', 'Show-AiManagerMenu'
 $chunks.Add("# --- ui_launcher.ps1 ---")
 $chunks.Add($launcherRaw.Trim())

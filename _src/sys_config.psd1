@@ -1,6 +1,6 @@
 ﻿@{
     AppName = "可攜式開發環境啟動器"
-    AppVer  = "0.5.1"
+    AppVer  = "0.5.2"
 
     # 定義分類顯示名稱與篩選循環順序
     Categories = @{
@@ -35,7 +35,11 @@
             RequiredFor  = @("Android")
             DependsOn    = @()
             Paths        = @("bin")
-            Env          = @{ JAVA_HOME = "{APP}" }
+            Env          = @{
+                JAVA_HOME        = "{APP}"
+                JDK_JAVA_OPTIONS = '-Duser.home="{DATA}"'
+                GRADLE_USER_HOME = "{DATA}\.gradle"
+            }
             VerifyCmd    = "java -version"
         }
         jdk25 = @{
@@ -50,7 +54,11 @@
             RequiredFor  = @("VSCode", "Shell")
             DependsOn    = @()
             Paths        = @("bin")
-            Env          = @{ JAVA_HOME = "{APP}" }
+            Env          = @{
+                JAVA_HOME        = "{APP}"
+                JDK_JAVA_OPTIONS = '-Duser.home="{DATA}"'
+                GRADLE_USER_HOME = "{DATA}\.gradle"
+            }
             VerifyCmd    = "java -version"
         }
         uv = @{
@@ -98,7 +106,7 @@
             Desc        = "本地端 LLM 推論引擎 llama-server（CUDA 12 / CUDA 13 / Vulkan 三種後端擇一，由 [M] 本地端 AI 管理中心控制啟停）"
             Installer   = "llamacpp"
             Dir         = "LlamaCpp"
-            RequiredFor = @()
+            RequiredFor = @("VSCode", "Shell")
             DependsOn   = @()
             Paths       = @("")
             Env         = @{}
@@ -169,7 +177,7 @@
             RequiredFor   = @("VSCode", "Shell")
             DependsOn     = @()
             Paths         = @("")
-            Env           = @{}
+            Env           = @{ CODEX_HOME = "{DATA}\.codex" }
             VerifyCmd     = "codex -V"
         }
         claude = @{

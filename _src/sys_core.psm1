@@ -275,18 +275,25 @@ function Set-SandboxEnvironment {
     [Environment]::SetEnvironmentVariable("HOME",         $dataDir, "Process")
     [Environment]::SetEnvironmentVariable("APPDATA",      (Join-Path $dataDir "AppData\Roaming"), "Process")
     [Environment]::SetEnvironmentVariable("LOCALAPPDATA", (Join-Path $dataDir "AppData\Local"), "Process")
+
+    # 使用者層級 PowerShell 模組路徑改指向沙盒（移除主機「文件\WindowsPowerShell\Modules」）
+    $sandboxModules = Join-Path $dataDir "Documents\WindowsPowerShell\Modules"
+    $modPaths = @(([string]$env:PSModulePath -split ';') | Where-Object {
+        $_ -and -not ($_ -match '\\Documents\\(Windows)?PowerShell\\Modules\\?$' -and -not $_.StartsWith($dataDir, [StringComparison]::OrdinalIgnoreCase))
+    })
+    [Environment]::SetEnvironmentVariable("PSModulePath", ((@($sandboxModules) + $modPaths | Select-Object -Unique) -join ';'), "Process")
 }
 
 function Initialize-PortableDirs {
     param([string]$RootDir)
     $dirs = @(
         "workspace", "data", "apps", "apps\_cache",
-        "data\Desktop", "data\Downloads", "data\Documents", "data\Documents\WindowsPowerShell",
+        "data\Desktop", "data\Downloads", "data\Documents", "data\Documents\WindowsPowerShell\Modules",
         "data\AppData\Roaming", "data\AppData\Local",
         "data\agy-home", "data\.npm-global", "data\.npm-cache",
         "data\.config", "data\.local\bin", "data\.uv", "data\.uv\python",
         "data\vscode\user-data\User", "data\vscode\extensions",
-        "data\.config\opencode", "data\.claude", "data\logs",
+        "data\.config\opencode", "data\.claude", "data\.codex", "data\.gradle", "data\logs",
         "Models"
     )
     foreach ($d in $dirs) {
@@ -974,7 +981,8 @@ function Get-EnvironmentCheckReport {
             $cmdInfo = Get-Command $cmdName -ErrorAction SilentlyContinue
             if ($cmdInfo -and ($cmdInfo.Source -like "*$RootDir*")) {
                 $rawOut = cmd /c "`"$($cmdInfo.Source)`" $cmdArgs 2>&1"
-                $lines  = @($rawOut | Where-Object { $_ -and $_.ToString().Trim() -ne "" })
+                # 略過 JVM 印出的 "NOTE: Picked up JDK_JAVA_OPTIONS" 等提示行
+                $lines  = @($rawOut | Where-Object { $_ -and $_.ToString().Trim() -ne "" -and $_.ToString() -notmatch '^(NOTE: )?Picked up ' })
                 $verOut = if ($key -eq "android") {
                     ($lines | Select-Object -Last 1).ToString().Trim()
                 } elseif ($key -eq "llamacpp") {

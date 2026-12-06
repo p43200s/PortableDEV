@@ -1,5 +1,16 @@
 # 更新日誌
 
+## [0.5.2] - 2026-12-06
+
+### 修復
+
+- **llama.cpp 掛載至終端機 PATH (`ui_launcher.ps1` / `sys_config.psd1`)**：
+    - 將 `llamacpp` 加入 VS Code、CMD 與 PowerShell 三種環境的掛載清單，可直接以 `llama-server` 等指令呼叫，並納入環境自我檢測。
+- **沙盒封閉性補強 (`sys_config.psd1` / `sys_core.psm1`)**：
+    - **OpenJDK 17 / 25**：Java 的 `user.home` 由 Windows API 取得、不受 `USERPROFILE` 影響，改以 `JDK_JAVA_OPTIONS=-Duser.home` 導向 `data\`，並新增 `GRADLE_USER_HOME=data\.gradle`，避免 Gradle / Maven / jshell 寫入主機使用者目錄；環境檢測自動略過 JVM 的 `Picked up ...` 提示行。
+    - **OpenAI Codex CLI**：新增 `CODEX_HOME=data\.codex`（Rust 版本同樣以 Windows API 取得家目錄）。
+    - **PowerShell 模組路徑**：`PSModulePath` 的使用者模組目錄改指向 `data\Documents\WindowsPowerShell\Modules`，移除主機「文件」資料夾路徑。
+
 ## [0.5.1] - 2026-12-05
 
 ### 調整

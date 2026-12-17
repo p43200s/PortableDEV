@@ -13,6 +13,7 @@ try {
     . (Join-Path $PSScriptRoot "sys_updater.ps1")
     . (Join-Path $PSScriptRoot "svc_ai_runtime.ps1")
     . (Join-Path $PSScriptRoot "svc_claude.ps1")
+    . (Join-Path $PSScriptRoot "svc_git.ps1")
     # <DEV_ONLY_END>
 
     # 命令列參數（捷徑 / 開機自動啟動使用）：--claude 直接啟動 Claude Code、--claude-rc 直接啟動 Remote Control
@@ -25,6 +26,8 @@ try {
     # 主程式本身也進入沙盒：Add-Type 編譯暫存、llama-server（CUDA 快取）等子程序皆不寫入主機
     Set-SandboxEnvironment -RootDir $RootDir
     try { Repair-ClaudeShortcuts -RootDir $RootDir } catch {}
+    # 沙盒 data\.gitconfig 固定 credential.helper = manager（覆蓋 Portable Git 系統層的 helper-selector，避免 token 寫入主機）
+    try { [void](Initialize-GitCredentialConfig -RootDir $RootDir) } catch {}
     try { Set-MenuMouseEnabled (Get-LauncherSettings -RootDir $RootDir).MouseEnabled } catch {}
 
     if ($directMode) {
@@ -62,7 +65,18 @@ try {
         try {
             $mountedTools = @(Mount-PortableProfile -RootDir $RootDir -ToolKeys $selected.Tools -RequiredTools $selected.Required)
             $envReport    = Get-EnvironmentCheckReport -RootDir $RootDir -MountedToolKeys $mountedTools
+            $gitCred      = $null
+            if ($mountedTools -contains "git") {
+                try {
+                    [void](Initialize-GitCredentialConfig -RootDir $RootDir)
+                    $gitCred = Get-GitCredentialStatus -RootDir $RootDir
+                    $envReport.EnvSummary += @{ Label = "Git 認證"; Value = "$($gitCred.Text)" }
+                } catch {}
+            }
             Show-EnvironmentReport -Report $envReport
+            if ($gitCred -and -not $gitCred.Ok) {
+                Write-Status -Level "WARN" -Message "Git 認證設定可能讓 token 寫入主機，請至主選單 [G] Git / GitHub 帳號 >「修復認證設定」。"
+            }
 
             $toolsCfg      = Get-ToolsConfig -RootDir $RootDir
             $mountedAgents = @($mountedTools | Where-Object { $toolsCfg[$_].Category -eq "Agent" } | ForEach-Object { $toolsCfg[$_].Name })
@@ -116,6 +130,7 @@ try {
         @{ Key = "3"; Label = "PowerShell";   Desc = "開啟可攜式 PowerShell 終端機";       Action = { Start-EnvironmentProfile -Choice "3" } }
         @{ Key = "4"; Label = "Android 除錯"; Desc = "強制掛載 OpenJDK 17 與 Android CLI"; Action = { Start-EnvironmentProfile -Choice "4" } }
         @{ Key = "5"; Label = "Claude Code";  Desc = "在 workspace 啟動 Claude Code / Remote Control、開機自動啟動、獨立捷徑與本機模型協作"; Action = { Show-ClaudeMenu -RootDir $RootDir } }
+        @{ Key = "G"; Label = "Git / GitHub 帳號"; Desc = "登入或登出多個 GitHub 帳號、為各 repo 綁定帳號與提交者身分、檢查 token 是否只存在 data"; Action = { Show-GitAccountMenu -RootDir $RootDir } }
         @{ Separator = $true }
         @{
             Key = "L"; Label = "啟動/停止 Llama"

@@ -108,6 +108,13 @@ function Sync-VSCodeSettings {
     $cfg["terminal.integrated.inheritEnv"]        = $true
     $cfg["terminal.integrated.cwd"]               = [System.IO.Path]::GetFullPath($TargetWorkspaceDir)
     $cfg["powershell.enableProfileLoading"]     = $false
+    # 外部連結（含 GitHub / Microsoft 帳號登入）改由 explorer.exe 轉交主機桌面程序開啟，使用平常的瀏覽器與其登入狀態；
+    # 直接開啟會繼承沙盒的 USERPROFILE / LOCALAPPDATA，Chrome / Edge 會另開一個空白設定檔。使用者自訂其他瀏覽器時不覆寫
+    $explorerExe = Join-Path $env:SystemRoot "explorer.exe"
+    $curBrowser  = [string]$cfg["workbench.externalBrowser"]
+    if ([string]::IsNullOrWhiteSpace($curBrowser) -or $curBrowser -match '\\explorer\.exe$') {   # 換電腦時 Windows 目錄可能不同，每次更新
+        $cfg["workbench.externalBrowser"] = $explorerExe
+    }
     $cfg["update.mode"]                           = "none"
     $cfg["telemetry.telemetryLevel"]              = "off"
 

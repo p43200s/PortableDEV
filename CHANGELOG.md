@@ -1,5 +1,30 @@
 # 更新日誌
 
+## [0.6.1] - 2026-12-17
+
+### 新增
+
+- **Git / GitHub 帳號管理 (`svc_git.ps1` / `ui_launcher.ps1`)**：主選單新增 `[G] Git / GitHub 帳號`。
+    - 顯示實際生效的 credential helper、token 儲存位置、已登入的 GitHub 帳號與預設提交者身分。
+    - **登入／登出**：透過 Git Credential Manager 登入（瀏覽器、裝置碼或 Personal Access Token），可重複執行加入多個帳號；登出時從清單選擇帳號。
+    - **repo 綁定帳號**：列出 `workspace` 內的 repo（或輸入其他路徑），設定 `credential.username` 固定使用的帳號，並可一併設定該 repo 的 `user.name` / `user.email`。
+    - **預設提交者身分**：設定沙盒全域 `data\.gitconfig` 的 `user.name` / `user.email`。
+
+### 修復
+
+- **GitHub token 可能寫入主機 Windows 認證管理員 (`svc_git.ps1`)**：Portable Git 的系統層設定為 `credential.helper = helper-selector`，第一次存取遠端時會跳出選單；若選到 wincred，token 會離開沙盒，0.6.0 設定的 `GCM_CREDENTIAL_STORE=dpapi` 也不會生效。啟動時改在 `data\.gitconfig` 先以空值清除上層 helper，再固定為 GCM（`manager`，已有自訂 helper 時不覆寫）。
+    - 掛載含 Git 的環境時，環境報告新增「Git 認證」一列；實際生效的 helper 含 wincred 或 helper-selector 時顯示警告。
+    - `[G]` 選單提供「修復認證設定」，強制重寫為 PortableDEV 的 GCM 包裝。
+- **從沙盒開啟瀏覽器時另開空白設定檔的 Chrome / Edge**：沙盒把 `USERPROFILE`／`LOCALAPPDATA` 導向 `data`，瀏覽器依此決定使用者設定檔，因此會在 `data\AppData\Local` 另開一個未登入任何網站的瀏覽器（視窗可能在背景）。GitHub 瀏覽器登入因此卡在 `please complete authentication in your browser...`。
+    - **Git Credential Manager (`svc_git.ps1`)**：`data\.gitconfig` 的 credential helper 改為包裝指令，GCM 執行時改用主機的 `USERPROFILE`／`APPDATA`／`LOCALAPPDATA`（啟動器記錄於 `PORTABLE_HOST_*`），`[G]` 登入與 `git push` 時自動跳出的登入都會使用平常的瀏覽器；`HOME` 與 `GCM_*` 儲存位置仍指向 `data`，token 只存在 `data\.gcm\store`。設定只用環境變數、不含絕對路徑，換磁碟代號或換電腦不需重寫。PortableDEV 先前寫入的設定會自動升級，使用者自訂的 helper 不會被覆寫。
+    - **VS Code (`svc_runtime.ps1`)**：設定 `workbench.externalBrowser` 為 `explorer.exe`。explorer 會把開啟動作轉交主機桌面程序（主機環境）執行，外部連結與 GitHub / Microsoft 帳號登入都會使用平常的瀏覽器；使用者指定其他瀏覽器時不覆寫。
+    - **支援 `BROWSER` 環境變數的 CLI（OpenCode、Python `webbrowser`、gh 等）(`sys_core.psm1`)**：沙盒內設定 `BROWSER` 為 `explorer.exe`。
+- **沙盒內沒有 Git 提交者身分**：`HOME` 導向 `data` 後讀不到主機的 `~\.gitconfig`，commit 會出現 `Author identity unknown`。可在 `[G]` 設定預設身分，或為個別 repo 設定。
+
+### 已知限制
+
+- **Claude Code 登入仍會開啟沙盒設定檔的瀏覽器**：Claude Code 直接呼叫系統開啟網址，沒有可設定瀏覽器的選項。登入時若跳出空白的 Chrome，可將 Claude Code 畫面上顯示的登入網址複製到平常的瀏覽器開啟（授權回呼走 localhost，同一台電腦的任何瀏覽器都可完成）。登入只需一次，憑證存於 `data\.claude`。
+
 ## [0.6.0] - 2026-12-17
 
 ### 新增

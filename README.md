@@ -35,6 +35,16 @@
 - **開機自動啟動 Remote Control**，以及在根目錄（可選主機桌面）**建立獨立啟動捷徑**。捷徑會呼叫 `PortableDEV_x.y.z.bat --claude` 或 `--claude-rc`，升級後啟動新版一次就會自動改指向新版。
 - **local-coder Skill**：啟動時自動安裝到 `data\.claude\skills`。Claude 負責規劃、審查與除錯，把規格明確的寫碼工作透過 OpenCode 委派給 llama.cpp 上的本機模型（建議 Qwen4-35B-A3B），完成後再由 Claude 用 `git diff` 審查並執行測試。
 
+### 🔑 Git / GitHub 帳號
+
+主選單 `[G] Git / GitHub 帳號` 提供：
+
+- **token 只存在沙盒**：Git Credential Manager 以 DPAPI 加密檔存於 `data\.gcm\store`。啟動時會在 `data\.gitconfig` 固定 `credential.helper = manager`，取代 Portable Git 預設的 `helper-selector`（若選到 wincred，token 會寫入主機的 Windows 認證管理員）。DPAPI 綁定電腦與 Windows 帳號，換電腦後需重新登入一次。
+- **多個 GitHub 帳號**：可重複登入加入多個帳號，或選擇登出。
+- **repo 綁定帳號**：為 `workspace` 內的 repo 指定使用的帳號（`credential.username`），並可一併設定該 repo 的提交者名稱與 Email。未綁定的 repo 在有多個帳號時，存取遠端時會詢問要使用哪個帳號。
+- **預設提交者身分**：設定 `data\.gitconfig` 的 `user.name` / `user.email`。
+- **使用平常的瀏覽器登入**：沙盒會改寫 `USERPROFILE`／`LOCALAPPDATA`，直接開啟瀏覽器時 Chrome / Edge 會另開空白設定檔。GCM、VS Code 與支援 `BROWSER` 變數的 CLI 已改為以主機環境開啟瀏覽器。Claude Code 無法設定，登入時請把畫面上的網址複製到平常的瀏覽器。
+
 ### 🖱️ 操作方式
 
 所有選單皆支援鍵盤與滑鼠：單擊移動焦點、再點一次或雙擊執行、滾輪上下移動、右鍵返回。需要用滑鼠選取複製畫面文字時，按 `[F8]` 開／關滑鼠模式（設定會保留）。
@@ -54,6 +64,7 @@ PortableDEV/
 │   ├── dev_sandbox_audit.ps1    # 沙盒洩漏檢測（開發用，不打包）
 │   ├── svc_ai_runtime.ps1       # 本地端 llama-server 背景服務、Port 避讓與 OpenCode 同步服務模組
 │   ├── svc_claude.ps1           # Claude Code 選單、Remote Control、開機自動啟動、捷徑與 local-coder Skill
+│   ├── svc_git.ps1              # Git 認證固定為 GCM、GitHub 多帳號登入／登出與 repo 綁定帳號
 │   ├── svc_runtime.ps1          # 執行期環境服務（VS Code 可攜初始化與 Android 目錄聯接）
 │   ├── sys_core.psm1            # 核心引擎（環境快照還原、斷點續傳下載、解壓安裝與工具調度器）
 │   ├── sys_config.psd1          # 全域設定、工具定義、VRAM 參數檔位與預設 GGUF 模型清單

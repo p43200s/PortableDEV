@@ -1,6 +1,6 @@
 ﻿@{
     AppName = "可攜式開發環境啟動器"
-    AppVer  = "0.6.0"
+    AppVer  = "0.6.1"
 
     # 定義分類顯示名稱與篩選循環順序
     Categories = @{

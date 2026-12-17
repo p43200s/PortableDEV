@@ -76,6 +76,14 @@ if (-not (Test-Path $svcClaudePath)) {
 $chunks.Add("# --- svc_claude.ps1 ---")
 $chunks.Add((Get-Content -LiteralPath $svcClaudePath -Raw -Encoding UTF8).Trim())
 
+# 4d. 合併 Git 認證與 GitHub 帳號管理服務 svc_git.ps1（函式皆已宣告為 global:）
+$svcGitPath = Join-Path $srcDir "svc_git.ps1"
+if (-not (Test-Path $svcGitPath)) {
+    throw "找不到 Git 帳號管理服務腳本: $svcGitPath"
+}
+$chunks.Add("# --- svc_git.ps1 ---")
+$chunks.Add((Get-Content -LiteralPath $svcGitPath -Raw -Encoding UTF8).Trim())
+
 # 5. 合併獨立功能腳本（sys_updater.ps1 直接注入全域函式；ui_tool_manager.ps1 封裝為 Show-ToolManagerMenu）
 $sysUpdaterPath = Join-Path $srcDir "sys_updater.ps1"
 if (Test-Path $sysUpdaterPath) {

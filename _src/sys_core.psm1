@@ -271,6 +271,18 @@ function Get-ToolDependents {
 function Set-SandboxEnvironment {
     param([string]$RootDir)
     $dataDir = Join-Path $RootDir "data"
+
+    # 主機設定檔路徑（由權杖取得，不受下方改寫影響）：供需要以主機身分開啟瀏覽器的程式暫時還原（如 GCM 登入）
+    $hostProfile = [Environment]::GetFolderPath("UserProfile")
+    if ($hostProfile -and -not $hostProfile.StartsWith($dataDir, [StringComparison]::OrdinalIgnoreCase)) {
+        [Environment]::SetEnvironmentVariable("PORTABLE_HOST_USERPROFILE",  $hostProfile, "Process")
+        [Environment]::SetEnvironmentVariable("PORTABLE_HOST_APPDATA",      (Join-Path $hostProfile "AppData\Roaming"), "Process")
+        [Environment]::SetEnvironmentVariable("PORTABLE_HOST_LOCALAPPDATA", (Join-Path $hostProfile "AppData\Local"), "Process")
+    }
+    # 瀏覽器（Chrome / Edge）依 USERPROFILE / LOCALAPPDATA 決定使用者設定檔；沙盒值會另開一個空白設定檔的瀏覽器。
+    # explorer.exe 會把開啟動作轉交給主機的桌面程序執行（使用主機環境），因此支援 BROWSER 的工具改由它開啟網址
+    [Environment]::SetEnvironmentVariable("BROWSER", (Join-Path $env:SystemRoot "explorer.exe"), "Process")
+
     [Environment]::SetEnvironmentVariable("USERPROFILE",  $dataDir, "Process")
     [Environment]::SetEnvironmentVariable("HOME",         $dataDir, "Process")
     [Environment]::SetEnvironmentVariable("APPDATA",      (Join-Path $dataDir "AppData\Roaming"), "Process")

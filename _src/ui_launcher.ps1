@@ -106,7 +106,7 @@ try {
         }
         @{
             Key = "M"; Label = "本地端 AI 管理"
-            Desc = "管理 GGUF 模型下載、單選啟用、編輯資訊與四檔 VRAM 參數"
+            Desc = "管理 GGUF 模型下載、單選啟用、編輯資訊與硬體參數檔位（可綁定給各模型）"
             Action = { & (Join-Path $PSScriptRoot "ui_ai_manager.ps1") }
         }
         @{

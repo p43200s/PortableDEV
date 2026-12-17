@@ -530,11 +530,14 @@ function Invoke-InteractiveMenu {
 
             if (-not $fullDraw -and $rowY.ContainsKey("Desc")) {
                 # 局部重繪：只更新前後焦點列、執行列與說明列
+                # $rowY 為緩衝區行號（1 起算），VT 游標定位以可視區為準：conhost 的 ESC[2J 會捲動可視區，需扣除 WindowTop
+                $vTop = 0
+                try { $vTop = [Console]::WindowTop } catch {}
                 $sb = [System.Text.StringBuilder]::new()
                 foreach ($r in @($prevCursor, $cursor) + @(if ($Multi) { $pageCount })) {
-                    [void]$sb.Append("$esc[$($rowY[$r]);1H" + (& $renderRow $r ($r -eq $cursor)) + $eol)
+                    [void]$sb.Append("$esc[$($rowY[$r] - $vTop);1H" + (& $renderRow $r ($r -eq $cursor)) + $eol)
                 }
-                [void]$sb.Append("$esc[$($rowY.Desc);1H$descLine$eol")
+                [void]$sb.Append("$esc[$($rowY.Desc - $vTop);1H$descLine$eol")
                 [Console]::Write($sb.ToString())
             } else {
                 [Console]::Write("$esc[H$esc[2J")

@@ -1143,6 +1143,7 @@ function Initialize-ModelsConfig {
 
     $data = @{
         ActiveModelId    = ""
+        SeededDefaults   = @($appCfg.DefaultModels | ForEach-Object { [string]$_.Id })
         ActiveProfileKey = [string]$rt.DefaultProfile
         ServerConfig     = [PSCustomObject]@{
             Host          = [string]$rt.Host
@@ -1200,23 +1201,99 @@ function Get-ModelsConfig {
     if ($raw["Models"] -is [System.Collections.IEnumerable] -and $raw["Models"] -isnot [string]) {
         foreach ($m in $raw["Models"]) {
             if ($m -is [hashtable] -and -not [string]::IsNullOrWhiteSpace([string]$m["Id"])) {
+                $bound = [string]$m["ProfileKey"]
+                if ($bound -and -not $appCfg.VramProfiles.ContainsKey($bound)) { $bound = "" }
                 $models += @{
-                    Id       = [string]$m["Id"]
-                    Name     = [string]$m["Name"]
-                    Desc     = [string]$m["Desc"]
-                    FileName = [string]$m["FileName"]
-                    Url      = [string]$m["Url"]
+                    Id         = [string]$m["Id"]
+                    Name       = [string]$m["Name"]
+                    Desc       = [string]$m["Desc"]
+                    FileName   = [string]$m["FileName"]
+                    Url        = [string]$m["Url"]
+                    ProfileKey = $bound
                 }
             }
         }
     }
 
-    return @{
+    # 補入新版才加入的預設模型（每個預設模型只植入一次；使用者「徹底刪除」後不會再出現）
+    $seeded = if ($raw.ContainsKey("SeededDefaults")) { @($raw["SeededDefaults"] | ForEach-Object { [string]$_ }) }
+              else { @($appCfg.LegacySeededModels) }
+    $changed = -not $raw.ContainsKey("SeededDefaults")
+    foreach ($d in $appCfg.DefaultModels) {
+        if ($seeded -contains [string]$d.Id) { continue }
+        $seeded += [string]$d.Id
+        $changed = $true
+        $same = @($models | Where-Object { $_.FileName -ieq [string]$d.FileName }) | Select-Object -First 1
+        if ($same) {
+            # 使用者先前以自訂網址加入同一檔案：保留其 Id（避免啟用中模型與 OpenCode 綁定失效），未自訂說明時換成內建名稱與說明
+            if ([string]$same.Desc -eq "自訂模型") { $same.Name = [string]$d.Name; $same.Desc = [string]$d.Desc }
+        } else {
+            $models += @{ Id = [string]$d.Id; Name = [string]$d.Name; Desc = [string]$d.Desc; FileName = [string]$d.FileName; Url = [string]$d.Url; ProfileKey = "" }
+        }
+    }
+
+    $result = @{
         ActiveModelId    = [string]$raw["ActiveModelId"]
         ActiveProfileKey = $profileKey
+        SeededDefaults   = $seeded
         ServerConfig     = $srv
         Models           = $models
     }
+    if ($changed) { Save-ModelsConfig -RootDir $RootDir -Config $result }
+    return $result
+}
+
+# 生效檔位：啟用中模型綁定的檔位優先，否則使用全域 ActiveProfileKey
+function Get-EffectiveProfileKey {
+    param([string]$RootDir, [hashtable]$Config, [string]$ModelId = $null)
+    if ($null -eq $ModelId -or $ModelId -eq "") { $ModelId = [string]$Config.ActiveModelId }
+    $model = @($Config.Models | Where-Object { $_.Id -eq $ModelId }) | Select-Object -First 1
+    $profiles = (Get-AppConfig -RootDir $RootDir).VramProfiles
+    if ($model -and $model.ProfileKey -and $profiles.ContainsKey([string]$model.ProfileKey)) { return [string]$model.ProfileKey }
+    return [string]$Config.ActiveProfileKey
+}
+
+# 依生效檔位改寫 ServerConfig 的推論參數（Host / PreferredPort 不變）
+function Update-ServerConfigFromProfile {
+    param([string]$RootDir, [hashtable]$Config)
+    $prof = Get-VramProfile -RootDir $RootDir -ProfileKey (Get-EffectiveProfileKey -RootDir $RootDir -Config $Config)
+    foreach ($k in "GpuLayers", "CtxSize", "OutputLimit", "FlashAttn", "CacheTypeK", "CacheTypeV", "Parallel", "Temp", "RepeatPenalty") {
+        $Config.ServerConfig[$k] = $prof[$k]
+    }
+}
+
+# 偵測顯示卡 VRAM（GB）：優先 nvidia-smi，其次登錄檔 HardwareInformation.qwMemorySize；偵測不到回傳 0
+function Get-GpuVramGB {
+    if ($null -ne $global:PortableGpuVramGB) { return $global:PortableGpuVramGB }
+    $gb = 0
+    try {
+        $smi = Get-Command "nvidia-smi.exe" -ErrorAction SilentlyContinue
+        if ($smi) {
+            $mib = @(& $smi.Source --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | ForEach-Object { [int]("$_".Trim()) })
+            if ($mib.Count -gt 0) { $gb = [Math]::Round(($mib | Measure-Object -Maximum).Maximum / 1024, 1) }
+        }
+    } catch {}
+    if ($gb -le 0) {
+        try {
+            $cls = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+            foreach ($k in @(Get-ChildItem -LiteralPath $cls -ErrorAction SilentlyContinue)) {
+                $v = (Get-ItemProperty -LiteralPath $k.PSPath -Name "HardwareInformation.qwMemorySize" -ErrorAction SilentlyContinue)."HardwareInformation.qwMemorySize"
+                if ($v) { $gb = [Math]::Max($gb, [Math]::Round([double]$v / 1GB, 1)) }
+            }
+        } catch {}
+    }
+    $global:PortableGpuVramGB = $gb
+    return $gb
+}
+
+function Get-RecommendedProfileKey {
+    param([string]$RootDir)
+    $gb = Get-GpuVramGB
+    if ($gb -le 0) { return $null }
+    if ($gb -lt 11) { return "8G" }
+    if ($gb -lt 19) { return "12_16G" }
+    if ($gb -lt 30) { return "20_24G" }
+    return "32G"
 }
 
 function Save-ModelsConfig {
@@ -1227,16 +1304,19 @@ function Save-ModelsConfig {
     $cfgPath = Join-Path (Get-ModelsDir -RootDir $RootDir) "models.json"
     $modelList = @()
     foreach ($m in $Config.Models) {
-        $modelList += [PSCustomObject]@{
+        $entry = [ordered]@{
             Id       = [string]$m.Id
             Name     = [string]$m.Name
             Desc     = [string]$m.Desc
             FileName = [string]$m.FileName
             Url      = [string]$m.Url
         }
+        if ($m.ProfileKey) { $entry.ProfileKey = [string]$m.ProfileKey }
+        $modelList += [PSCustomObject]$entry
     }
     $data = @{
         ActiveModelId    = [string]$Config.ActiveModelId
+        SeededDefaults   = @($Config.SeededDefaults | Where-Object { $_ })
         ActiveProfileKey = [string]$Config.ActiveProfileKey
         ServerConfig     = [PSCustomObject]$Config.ServerConfig
         Models           = $modelList
@@ -1295,7 +1375,8 @@ if ($MyInvocation.MyCommand.ScriptBlock.Module) {
         "Install-DirectCopyPackage", "Install-SingleBinaryPackage", "Install-NestedDirPackage", "Install-DirectArchivePackage",
         "Invoke-ToolInstaller", "Mount-PortableProfile", "Get-EnvironmentCheckReport", "Get-GitHubLatestTag", "Get-ToolFilterDefinitions",
         "ConvertTo-PlainData", "Get-ModelsDir", "Get-VramProfile", "Get-VramProfileKeys",
-        "Initialize-ModelsConfig", "Get-ModelsConfig", "Save-ModelsConfig"
+        "Initialize-ModelsConfig", "Get-ModelsConfig", "Save-ModelsConfig",
+        "Get-EffectiveProfileKey", "Update-ServerConfigFromProfile", "Get-GpuVramGB", "Get-RecommendedProfileKey"
     )
     Export-ModuleMember -Function $exports
 }

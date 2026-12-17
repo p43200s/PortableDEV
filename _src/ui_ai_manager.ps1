@@ -1,5 +1,5 @@
 ﻿# ==============================================================================
-# ui_ai_manager.ps1 - 本地端 AI 管理中心（GGUF 模型下載 / 單選啟用 / 編輯 / 刪除 / 四檔 VRAM 參數）
+# ui_ai_manager.ps1 - 本地端 AI 管理中心（GGUF 模型下載 / 單選啟用 / 編輯 / 刪除 / 硬體參數檔位與模型綁定）
 # ==============================================================================
 
 $ErrorActionPreference = "Stop"
@@ -95,12 +95,14 @@ function Get-ModelRecords {
                          elseif ($partSize -gt 0) { "下載中斷", "Yellow" }
                          else                     { "未下載", "DarkGray" }
         $sizeText = if ($size + $partSize -gt 0) { Format-GigaBytes ($size + $partSize) } else { "-" }
+        $profText = if ($m.ProfileKey) { (Get-VramProfile -RootDir $RootDir -ProfileKey $m.ProfileKey).Label } else { "預設" }
 
         @{
             Id    = [string]$m.Id
             Desc  = [string]$m.Desc
             Cells = @(
                 @{ Text = "$(if ($isActive) { '●' } else { '○' }) $($m.Name)"; Color = $(if ($isActive) { "Green" } else { "White" }) }
+                @{ Text = $profText; Color = $(if ($m.ProfileKey) { "Cyan" } else { "DarkGray" }) }
                 @{ Text = $state;    Color = $color }
                 @{ Text = $sizeText; Color = "Gray" }
             )
@@ -115,10 +117,17 @@ function Get-ModelRecords {
 function Set-ActiveModel {
     # 嚴格單選互斥啟用：更新 models.json、同步 opencode.json，運行中則平滑重啟切換模型
     param([hashtable]$Model)
-    $cfg = Get-ModelsConfig -RootDir $RootDir
+    $cfg     = Get-ModelsConfig -RootDir $RootDir
+    $prevKey = Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg
     $cfg.ActiveModelId = [string]$Model.Id
+    $newKey  = Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg
+    # 生效檔位有變（新模型綁定了不同檔位）才改寫推論參數，保留使用者手動微調的 ServerConfig
+    if ($newKey -ne $prevKey) { Update-ServerConfigFromProfile -RootDir $RootDir -Config $cfg }
     Save-ModelsAndSync -Config $cfg
     Write-Status -Level "OK" -Message "已啟用模型：$($Model.Name)"
+    if ($newKey -ne $prevKey) {
+        Write-Status -Level "INFO" -Message "已自動套用此模型綁定的硬體檔位：$((Get-VramProfile -RootDir $RootDir -ProfileKey $newKey).Label)"
+    }
 
     if (Test-LlamaServerRunning -RootDir $RootDir) { Restart-LlamaQuietly }
     else { Write-Status -Level "INFO" -Message "可於主選單按 [L] 啟動推論服務。" }
@@ -269,26 +278,89 @@ function Invoke-ModelDelete {
     Wait-UserPause
 }
 
-function Invoke-ProfileCycle {
-    # 在 8G / 8~16G / 16~24G / 大於 24G 四檔之間一鍵切換
-    $cfg  = Get-ModelsConfig -RootDir $RootDir
-    $keys = @(Get-VramProfileKeys -RootDir $RootDir)
-    $next = $keys[([Array]::IndexOf($keys, [string]$cfg.ActiveProfileKey) + 1) % $keys.Count]
-    $prof = Get-VramProfile -RootDir $RootDir -ProfileKey $next
+# 檔位套用：Bind = 綁定給目前啟用模型；Global = 設為全域預設；Unbind = 解除目前模型的綁定
+function Set-ProfileChoice {
+    param([ValidateSet("Bind", "Global", "Unbind")][string]$Mode, [string]$ProfileKey)
+    $cfg     = Get-ModelsConfig -RootDir $RootDir
+    $prevKey = Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg
+    $active  = Find-Model $cfg $cfg.ActiveModelId
 
-    $cfg.ActiveProfileKey = $next
-    foreach ($k in "GpuLayers", "CtxSize", "OutputLimit", "FlashAttn", "CacheTypeK", "CacheTypeV", "Parallel", "Temp", "RepeatPenalty") {
-        $cfg.ServerConfig[$k] = $prof[$k]
+    if ($Mode -ne "Global" -and -not $active) {
+        Show-Screen -Subtitle "硬體參數檔位" -RootDir $RootDir
+        Write-Status -Level "WARN" -Message "尚未啟用任何模型，無法綁定；如需變更全域預設請按 [G]。"
+        Wait-UserPause
+        return
     }
+    switch ($Mode) {
+        "Bind"   { $active.ProfileKey = $ProfileKey }
+        "Global" { $cfg.ActiveProfileKey = $ProfileKey }
+        "Unbind" { $active.ProfileKey = "" }
+    }
+    $newKey = Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg
+    Update-ServerConfigFromProfile -RootDir $RootDir -Config $cfg
     Save-ModelsAndSync -Config $cfg
 
-    if (-not (Test-LlamaServerRunning -RootDir $RootDir)) { return }
-    Show-Screen -Subtitle "本地端 AI 管理" -RootDir $RootDir
-    Write-Status -Level "OK" -Message "已切換至檔位 $($prof.Label)。"
+    if ($newKey -eq $prevKey -or -not (Test-LlamaServerRunning -RootDir $RootDir)) { return }
+    Show-Screen -Subtitle "硬體參數檔位" -RootDir $RootDir
+    Write-Status -Level "OK" -Message "生效檔位已切換為 $((Get-VramProfile -RootDir $RootDir -ProfileKey $newKey).Label)。"
     if (Confirm-CursorYesNo -Prompt "推論服務運行中，是否立即重啟以套用新參數？" -DefaultYes $true) {
         Restart-LlamaQuietly
         Wait-UserPause
     }
+}
+
+function Get-ProfileRecords {
+    $profiles = (Get-AppConfig -RootDir $RootDir).VramProfiles
+    $cfg      = Get-ModelsConfig -RootDir $RootDir
+    $active   = Find-Model $cfg $cfg.ActiveModelId
+    $eff      = Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg
+    $rec      = Get-RecommendedProfileKey -RootDir $RootDir
+    foreach ($k in (Get-VramProfileKeys -RootDir $RootDir)) {
+        $p     = $profiles[$k]
+        $notes = @()
+        if ($active -and $active.ProfileKey -eq $k) { $notes += "目前模型綁定" }
+        if ($cfg.ActiveProfileKey -eq $k)          { $notes += "全域預設" }
+        @{
+            ProfileKey = $k
+            Desc       = [string]$p.Desc
+            Cells      = @(
+                @{ Text = "$(if ($k -eq $eff) { '●' } else { '○' }) $($p.Label)$(if ($k -eq $rec) { ' ★' })"; Color = $(if ($k -eq $eff) { "Green" } else { "White" }) }
+                @{ Text = [string]$p.GpuLayers;                     Color = "Gray" }
+                @{ Text = "{0}K" -f ([int]$p.CtxSize / 1024);        Color = "Gray" }
+                @{ Text = "{0}K" -f ([int]$p.OutputLimit / 1024);    Color = "Gray" }
+                @{ Text = "$($p.CacheTypeK)/$($p.CacheTypeV)";       Color = "Gray" }
+                @{ Text = ($notes -join "、");                       Color = "Cyan" }
+            )
+        }
+    }
+}
+
+function Show-ProfileMenu {
+    Invoke-InteractiveMenu -Subtitle "硬體參數檔位" -RootDir $RootDir `
+        -ItemsProvider { Get-ProfileRecords } `
+        -Columns @(@{ Title = "檔位"; Width = 16 }, @{ Title = "-ngl"; Width = 6 }, @{ Title = "上下文"; Width = 8 },
+                   @{ Title = "輸出上限"; Width = 10 }, @{ Title = "KV 快取"; Width = 12 }, @{ Title = "套用狀態"; Width = 0 }) `
+        -Hint "  [Enter] 綁定給目前模型  [G] 設為全域預設  [X] 解除綁定   ● 生效中  ★ 依 VRAM 建議" `
+        -Buttons @(New-ExitButton -Label "返回" -Desc "返回本地端 AI 管理") `
+        -OnKey {
+            param($keyInfo, $focused, $picked)
+            if (-not $focused) { return $null }
+            switch ($keyInfo.Key) {
+                { $_ -in [ConsoleKey]::Enter, [ConsoleKey]::Spacebar } { Set-ProfileChoice -Mode Bind -ProfileKey $focused.ProfileKey; return "DONE" }
+                ([ConsoleKey]::G) { Set-ProfileChoice -Mode Global -ProfileKey $focused.ProfileKey; return "DONE" }
+                ([ConsoleKey]::X) { Set-ProfileChoice -Mode Unbind -ProfileKey $focused.ProfileKey; return "DONE" }
+            }
+            return $null
+        } `
+        -Header {
+            $cfg    = Get-ModelsConfig -RootDir $RootDir
+            $active = Find-Model $cfg $cfg.ActiveModelId
+            $gb     = Get-GpuVramGB
+            Write-InfoLine -Label "目前模型" -Value $(if ($active) { $active.Name } else { "（尚未啟用）" }) -Color $(if ($active) { "Green" } else { "DarkGray" })
+            Write-InfoLine -Label "偵測 VRAM" -Value $(if ($gb -gt 0) { "$gb GB" } else { "無法偵測" }) -Color "White" `
+                -Note "模型超出 VRAM 時，llama.cpp 會自動把部分權重卸載到系統 RAM"
+            Write-Host (Get-LineDivider) -ForegroundColor DarkCyan
+        }
 }
 
 # ==============================================================================
@@ -299,7 +371,7 @@ if (-not (Test-AiManagerPrerequisite)) { return }
 
 Invoke-InteractiveMenu -Subtitle "本地端 AI 管理" -RootDir $RootDir `
     -ItemsProvider { Get-ModelRecords } -PageSize 10 `
-    -Columns @(@{ Title = "模型名稱"; Width = 60 }, @{ Title = "狀態"; Width = 14 }, @{ Title = "大小"; Width = 0 }) `
+    -Columns @(@{ Title = "模型名稱"; Width = 48 }, @{ Title = "檔位"; Width = 12 }, @{ Title = "狀態"; Width = 14 }, @{ Title = "大小"; Width = 0 }) `
     -Hint "  操作：[↑/↓] 移動  [Enter] 下載/啟用  [E] 編輯  [Del] 刪除" `
     -Buttons @(
         @{
@@ -308,9 +380,9 @@ Invoke-InteractiveMenu -Subtitle "本地端 AI 管理" -RootDir $RootDir `
             Action = { Invoke-ModelAddCustom }
         }
         @{
-            Key = "P"; Label = "切換硬體 VRAM 參數檔位"
-            Desc = "在 8G / 8~16G / 16~24G / 大於 24G 四檔之間循環切換（影響 -ngl、上下文長度與 KV 快取量化）"
-            Action = { Invoke-ProfileCycle }
+            Key = "P"; Label = "硬體參數檔位"
+            Desc = "開啟檔位選擇頁：可綁定給目前模型（切換模型時自動套用）或設為全域預設，並依偵測到的 VRAM 標示建議檔位"
+            Action = { Show-ProfileMenu }
         }
         (New-ExitButton)
     ) `
@@ -327,10 +399,12 @@ Invoke-InteractiveMenu -Subtitle "本地端 AI 管理" -RootDir $RootDir `
     -Header {
         $cfg  = Get-ModelsConfig -RootDir $RootDir
         $dash = Get-LlamaDashboardInfo -RootDir $RootDir
-        $prof = Get-VramProfile -RootDir $RootDir -ProfileKey $cfg.ActiveProfileKey
+        $effKey = Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg
+        $prof = Get-VramProfile -RootDir $RootDir -ProfileKey $effKey
+        $bound = @($cfg.Models | Where-Object { $_.Id -eq $cfg.ActiveModelId -and $_.ProfileKey }).Count -gt 0
         $srv  = $cfg.ServerConfig
         Write-InfoLine -Label "Llama 位址" -Value $dash.AddressText -Color $dash.AddressColor
-        Write-InfoLine -Label "硬體檔位" -Value $prof.Label `
+        Write-InfoLine -Label "硬體檔位" -Value "$($prof.Label)（$(if ($bound) { "模型綁定" } else { "全域預設" })）" `
             -Note "(-ngl $($srv.GpuLayers)  -c $($srv.CtxSize)  -fa $($srv.FlashAttn)  KV $($srv.CacheTypeK)/$($srv.CacheTypeV)  -np $($srv.Parallel)  temp $($srv.Temp))"
         Write-Host (Get-LineDivider) -ForegroundColor DarkCyan
     }

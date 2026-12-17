@@ -289,5 +289,15 @@
             FileName = "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
             Url      = "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
         }
+        @{
+            Id       = "qwen4-35b-a3b"
+            Name     = "Qwen4-35B-A3B (Q4_K_M)"
+            Desc     = "阿里雲 Qwen4 MoE（35B 總參數 / 3B 啟用），適合搭配 Claude Code 擔任本機寫碼模型（約 34.7GB）"
+            FileName = "Qwen4-35B-A3B-Q4_K_M.gguf"
+            Url      = "https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/resolve/main/Qwen4-35B-A3B-Q4_K_M.gguf"
+        }
     )
+
+    # 0.6.0 之前的 models.json 沒有 SeededDefaults 欄位，視為已植入以下預設模型（之後新增的預設模型才會自動補入）
+    LegacySeededModels = @("gemma4-26b-a4b", "qwen3-coder-30b-a3b", "deepseek-r1-distill-qwen-7b", "devstral-small-24b")
 }

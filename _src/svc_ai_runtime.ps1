@@ -274,11 +274,17 @@ function global:Sync-OpenCodeConfig {
     $modelMap  = @{}
     foreach ($m in $cfg.Models) {
         if (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) {
+            # 啟用中模型採用實際 ServerConfig；其他模型依各自綁定（或全域）檔位宣告上限
+            $mCtx, $mOut = $ctxLimit, $outLimit
+            if ($m.Id -ne $cfg.ActiveModelId) {
+                $p = Get-VramProfile -RootDir $RootDir -ProfileKey (Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg -ModelId $m.Id)
+                $mCtx, $mOut = [int]$p.CtxSize, [int]$p.OutputLimit
+            }
             $modelMap[$m.Id] = @{
                 name  = [string]$m.Name
                 limit = @{
-                    context = $ctxLimit
-                    output  = $outLimit
+                    context = $mCtx
+                    output  = $mOut
                 }
             }
         }
@@ -507,7 +513,7 @@ function global:Start-LlamaServerBackground {
     Register-LlamaCleanupHooks -RootDir $RootDir
 
     $variant = Get-InstalledToolVariant -RootDir $RootDir -ToolKey "llamacpp"
-    Write-Status -Level "INFO" -Message "正在啟動 llama-server：$($active.Name)（檔位 $($cfg.ActiveProfileKey)、Port $port）"
+    Write-Status -Level "INFO" -Message "正在啟動 llama-server：$($active.Name)（檔位 $(Get-EffectiveProfileKey -RootDir $RootDir -Config $cfg)、Port $port）"
 
     $proc = Start-Process -FilePath $paths.Exe -ArgumentList $argText -WorkingDirectory $paths.Dir `
         -WindowStyle Hidden -PassThru -RedirectStandardOutput $paths.OutLog -RedirectStandardError $paths.ErrLog

@@ -13,7 +13,10 @@ $global:PortableClaudeSkillVersion = "2"
 function global:Get-LauncherSettings {
     param([string]$RootDir = $env:PORTABLE_DEV_ROOT)
     $raw = Read-JsonData -Path (Join-Path $RootDir "data\launcher.json")
-    return @{ ClaudeAutoLlama = [bool]$raw["ClaudeAutoLlama"] }
+    return @{
+        ClaudeAutoLlama = [bool]$raw["ClaudeAutoLlama"]
+        MouseEnabled    = if ($raw.ContainsKey("MouseEnabled")) { [bool]$raw["MouseEnabled"] } else { $true }
+    }
 }
 
 function global:Set-LauncherSetting {
@@ -341,9 +344,14 @@ function global:Start-ClaudeSession {
     $Host.UI.RawUI.WindowTitle = $title
     Write-Status -Level "INFO" -Message "工作目錄：$wsDir`n"
 
-    $claudeArgs = @(if ($Mode -eq "rc") { "rc" })
-    & claude @claudeArgs
-    $code = $LASTEXITCODE
+    # 不可用 & claude：主選單以 $out = & $Action 收集輸出，claude 的 stdout 會被導向管線，
+    # Claude Code 偵測到 stdout 非 TTY 即改走 --print 模式而報錯（直接模式不經選單所以正常）。
+    # Start-Process -NoNewWindow 讓子程序直接繼承主控台，與 [1] CMD / [2] PowerShell 的做法相同
+    $claudeExe = (Get-Command claude -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $spArgs = @{ FilePath = $claudeExe; WorkingDirectory = $wsDir; NoNewWindow = $true; Wait = $true; PassThru = $true }
+    if ($Mode -eq "rc") { $spArgs.ArgumentList = "rc" }
+    $proc = Start-Process @spArgs
+    $code = $proc.ExitCode
 
     if ($code -ne 0) {
         Write-Host ""

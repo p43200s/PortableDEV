@@ -270,6 +270,11 @@ public static class PortableDevConsoleInput
 }
 '@
 
+# 滑鼠開關：關閉時選單只讀鍵盤、不暫停 QuickEdit，可直接用滑鼠選取並複製畫面文字（設定存於 data\launcher.json 的 MouseEnabled）
+$script:MouseEnabled = $true
+function Set-MenuMouseEnabled { param([bool]$Enabled) $script:MouseEnabled = $Enabled }
+function Get-MenuMouseEnabled { return [bool]$script:MouseEnabled }
+
 function Initialize-MouseInput {
     if ($null -ne $script:MouseReady) { return $script:MouseReady }
     $script:MouseReady = $false
@@ -287,7 +292,7 @@ function Initialize-MouseInput {
 
 # 讀取一筆輸入：鍵盤回傳 ConsoleKeyInfo；滑鼠回傳 @{ Mouse = $true; Kind = Click|DoubleClick|WheelUp|WheelDown|RightClick; X; Y }
 function Read-MenuInput {
-    if (Initialize-MouseInput) {
+    if ($script:MouseEnabled -and (Initialize-MouseInput)) {
         while ($true) {
             $kind = [PortableDevConsoleInput]::Wait()
             if ($kind -eq 0) { break }
@@ -448,7 +453,15 @@ function Invoke-InteractiveMenu {
     $paged      = $Multi -or $PSBoundParameters.ContainsKey("PageSize")   # 單選模式需明確指定 -PageSize 才分頁
     $fixedW     = 0
     foreach ($c in $Columns) { $fixedW += [int]$c.Width }
-    if (-not $Hint) { $Hint = if ($Multi) { "  操作：[↑/↓] 移動  [Space] 勾選   滑鼠：點選勾選、滾輪移動" } else { "  操作：[↑/↓] 移動游標   [Enter] 確認   滑鼠：點兩下執行、右鍵返回" } }
+    $customHint = [bool]$Hint
+    # 說明列依滑鼠開關即時產生；任何選單按 [F8] 切換滑鼠模式
+    $getHint = {
+        $on = Get-MenuMouseEnabled
+        if ($customHint) { return $Hint + $(if ($on) { "  [F8] 關滑鼠" } else { "  [F8] 開滑鼠" }) }
+        $kb = if ($Multi) { "  操作：[↑/↓] 移動  [Space] 勾選" } else { "  操作：[↑/↓] 移動  [Enter] 確認" }
+        if ($on) { $kb + $(if ($Multi) { "  滑鼠：點選勾選、滾輪移動" } else { "  滑鼠：雙擊執行、右鍵返回" }) + "  [F8] 關滑鼠" }
+        else     { $kb + "  [F8] 開滑鼠（目前可選取複製文字）" }
+    }
 
     $isSep = { param([int]$r) $r -lt $pageCount -and $Items[$startIdx + $r].Separator }
 
@@ -572,13 +585,24 @@ function Invoke-InteractiveMenu {
                 $lines.Add($divider)
                 $rowY.Desc = $top + $lines.Count + 1
                 $lines.Add($descLine)
-                $lines.Add((ConvertTo-AnsiText (Format-PadRight $Hint $width) "DarkCyan"))
+                $lines.Add((ConvertTo-AnsiText (Format-PadRight (& $getHint) $width) "DarkCyan"))
                 [Console]::Write((($lines | ForEach-Object { $_ + $eol }) -join [Environment]::NewLine) + [Environment]::NewLine + $script:AnsiMap.ClearDown)
             }
 
             $prevCursor  = $cursor
             $fullDraw    = $false
             $keyInfo     = Read-MenuInput
+
+            # [F8] 切換滑鼠模式（全域並寫入設定），整頁重繪以更新說明列
+            if ($keyInfo -is [ConsoleKeyInfo] -and $keyInfo.Key -eq [ConsoleKey]::F8) {
+                $newState = -not (Get-MenuMouseEnabled)
+                Set-MenuMouseEnabled $newState
+                if (Get-Command Set-LauncherSetting -ErrorAction SilentlyContinue) {
+                    try { Set-LauncherSetting -Name "MouseEnabled" -Value $newState } catch {}
+                }
+                $fullDraw = $true
+                continue
+            }
 
             # 滑鼠事件轉譯：單擊移動焦點、再點焦點列或雙擊 = Enter（多選清單 = 勾選）、滾輪 = 上下、右鍵 = 返回
             if ($keyInfo -is [hashtable]) {
@@ -688,7 +712,7 @@ if ($MyInvocation.MyCommand.ScriptBlock.Module) {
     $exports = @(
         "Get-DisplayWidth", "Format-PadRight", "Get-UiContentWidth", "Get-LineDivider",
         "Write-Status", "Show-Header", "Show-Screen", "Write-InfoLine", "Write-StepBanner", "Show-EnvironmentReport", "Wait-UserPause",
-        "Confirm-CursorYesNo", "Read-MenuInput", "New-ExitButton", "Invoke-InteractiveMenu", "Select-MenuOption"
+        "Confirm-CursorYesNo", "Read-MenuInput", "Set-MenuMouseEnabled", "Get-MenuMouseEnabled", "New-ExitButton", "Invoke-InteractiveMenu", "Select-MenuOption"
     )
     Export-ModuleMember -Function $exports
 }

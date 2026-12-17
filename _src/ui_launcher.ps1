@@ -25,6 +25,7 @@ try {
     # 主程式本身也進入沙盒：Add-Type 編譯暫存、llama-server（CUDA 快取）等子程序皆不寫入主機
     Set-SandboxEnvironment -RootDir $RootDir
     try { Repair-ClaudeShortcuts -RootDir $RootDir } catch {}
+    try { Set-MenuMouseEnabled (Get-LauncherSettings -RootDir $RootDir).MouseEnabled } catch {}
 
     if ($directMode) {
         # 直接模式：略過更新檢查與主選單，Claude 結束後回收 llama-server 並關閉

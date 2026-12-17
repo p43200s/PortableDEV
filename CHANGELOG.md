@@ -28,6 +28,8 @@
 
 ### 修復
 
+- **從選單啟動 Claude Code 出現 `Input must be provided ... when using --print` (`svc_claude.ps1`)**：選單會收集 Action 的輸出，使 `claude` 的 stdout 被導向管線，Claude Code 判定為非互動而改走 `--print` 模式。改以 `Start-Process -NoNewWindow` 啟動，直接繼承主控台（與 CMD／PowerShell 選項相同）。捷徑的 `--claude`／`--claude-rc` 直接模式原本就不受影響。
+- **滑鼠開關 (`ui_toolkit.psm1`)**：開啟滑鼠時會暫停 QuickEdit，因此無法用滑鼠選取複製畫面文字。任何選單按 `[F8]` 即可切換滑鼠模式，說明列會顯示目前狀態；設定存於 `data\launcher.json` 的 `MouseEnabled`（預設開）。
 - **沙盒封閉性補強 (`sys_core.psm1` / `sys_config.psd1` / `ui_launcher.ps1`)**：
     - `TEMP`／`TMP` 導向 `data\Temp`（每次啟動清除超過 7 天的項目），npm、uv、Claude Code 與 Add-Type 的暫存檔不再留在主機。
     - 主程式本身在啟動時即進入沙盒，llama-server 等背景程序也不再使用主機環境。

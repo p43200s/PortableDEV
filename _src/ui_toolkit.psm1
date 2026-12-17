@@ -85,6 +85,31 @@ function Format-PadRight {
     return $sb.ToString()
 }
 
+# 依顯示寬度逐字元折行（全形字元計 2 欄），回傳各行字串；續行前置 $Indent 個空白
+function Split-DisplayLines {
+    param([string]$Text, [int]$Width, [int]$Indent = 0)
+    $out = [System.Collections.Generic.List[string]]::new()
+    if ([string]::IsNullOrEmpty($Text)) { return "" }
+    $Width = [Math]::Max($Indent + 4, $Width)
+    $sb    = [System.Text.StringBuilder]::new()
+    $curr  = 0
+    $enum  = [System.Globalization.StringInfo]::GetTextElementEnumerator($Text)
+    while ($enum.MoveNext()) {
+        $el = [string]$enum.Current
+        $cw = Get-CharDisplayWidth $el
+        if (($curr + $cw) -gt $Width) {
+            $out.Add($sb.ToString())
+            [void]$sb.Clear().Append([char]' ', $Indent)
+            $curr = $Indent
+            if ($el -eq " ") { continue }   # 續行開頭不留多餘空白
+        }
+        [void]$sb.Append($el)
+        $curr += $cw
+    }
+    $out.Add($sb.ToString())
+    return $out.ToArray()
+}
+
 function Get-UiContentWidth {
     param([int]$MaxWidth = 100)
     $w = 78
@@ -348,11 +373,18 @@ function Confirm-CursorYesNo {
     try {
         # 滑鼠點選區域（每個選項顯示寬度 = 標籤寬 + 4）
         $optW   = (Get-DisplayWidth "是 (Y)") + 4
-        $yesX   = 2 + (Get-DisplayWidth $Prompt) + 2
+        $winW   = 80
+        try { $winW = [Console]::WindowWidth } catch {}
+        # 提示文字過長時，提示獨立成行（由終端機自然折行），選項改到下一行重繪，避免 `r 重繪時折行殘影
+        $split  = (2 + (Get-DisplayWidth $Prompt) + 2 + $optW * 2 + 1) -ge $winW
+        $lead   = "  "
+        if ($split) { [Console]::WriteLine("  " + (ConvertTo-AnsiText $Prompt "Yellow")); $lead = "    " }
+        $yesX   = if ($split) { 4 } else { 2 + (Get-DisplayWidth $Prompt) + 2 }
         $noX    = $yesX + $optW + 1
         while ($true) {
             $lineY = [Console]::CursorTop
-            [Console]::Write("`r  " + (ConvertTo-AnsiText $Prompt "Yellow") + "  " + (& $option "是 (Y)" $selectedYes) + " " +
+            $promptPart = if ($split) { "" } else { (ConvertTo-AnsiText $Prompt "Yellow") + "  " }
+            [Console]::Write("`r$lead" + $promptPart + (& $option "是 (Y)" $selectedYes) + " " +
                              (& $option "否 (N)" (-not $selectedYes)) + $script:AnsiMap.ClearEol)
             $inp = Read-MenuInput
             if ($inp -is [hashtable]) {
@@ -454,13 +486,25 @@ function Invoke-InteractiveMenu {
     $fixedW     = 0
     foreach ($c in $Columns) { $fixedW += [int]$c.Width }
     $customHint = [bool]$Hint
-    # 說明列依滑鼠開關即時產生；任何選單按 [F8] 切換滑鼠模式
-    $getHint = {
-        $on = Get-MenuMouseEnabled
-        if ($customHint) { return $Hint + $(if ($on) { "  [F8] 關滑鼠" } else { "  [F8] 開滑鼠" }) }
-        $kb = if ($Multi) { "  操作：[↑/↓] 移動  [Space] 勾選" } else { "  操作：[↑/↓] 移動  [Enter] 確認" }
-        if ($on) { $kb + $(if ($Multi) { "  滑鼠：點選勾選、滾輪移動" } else { "  滑鼠：雙擊執行、右鍵返回" }) + "  [F8] 關滑鼠" }
-        else     { $kb + "  [F8] 開滑鼠（目前可選取複製文字）" }
+    # 操作提示列依滑鼠開關即時產生（任何選單按 [F8] 切換滑鼠模式）；超出寬度時以片段為單位自動換行，不截斷
+    $getHintLines = {
+        $on    = Get-MenuMouseEnabled
+        $parts = [System.Collections.Generic.List[string]]::new()
+        if ($customHint) { $parts.Add($Hint.Trim()) }
+        else {
+            $parts.Add($(if ($Multi) { "操作：[↑/↓] 移動  [Space] 勾選" } else { "操作：[↑/↓] 移動  [Enter] 確認" }))
+            if ($on) { $parts.Add($(if ($Multi) { "滑鼠：點選勾選、滾輪移動" } else { "滑鼠：雙擊執行、右鍵返回" })) }
+        }
+        $parts.Add("[F8] 開／關滑鼠" + $(if ($on) { "" } else { "（目前已關閉，可選取複製文字）" }))
+
+        $out = [System.Collections.Generic.List[string]]::new()
+        $cur = ""
+        foreach ($p in $parts) {
+            $next = if ($cur) { "$cur  $p" } else { "  $p" }
+            if ($cur -and (Get-DisplayWidth $next) -gt $width) { $out.Add($cur); $cur = "  $p" } else { $cur = $next }
+        }
+        if ($cur) { $out.Add($cur) }
+        return , $out
     }
 
     $isSep = { param([int]$r) $r -lt $pageCount -and $Items[$startIdx + $r].Separator }
@@ -538,8 +582,26 @@ function Invoke-InteractiveMenu {
             $width    = Get-UiContentWidth
             $restW    = [Math]::Max(10, $width - $prefixW - $fixedW)
             $divider  = ConvertTo-AnsiText (Get-LineDivider -Width $width) "DarkGray"
-            $desc     = [string](& $describe $cursor)
-            $descLine = ConvertTo-AnsiText (Format-PadRight $(if ($desc.Trim()) { "  說明：$desc" } else { "" }) $width) "Gray"
+            # 說明列過長時折行（續行對齊「說明：」之後）；整頁重繪時依所有項目中最長的說明固定保留行數，移動焦點時下方提示列不跳動
+            $wrapDesc = {
+                param([int]$r)
+                $d = [string](& $describe $r)
+                if (-not $d.Trim()) { return "" }
+                return , @(Split-DisplayLines "  說明：$d" ($width - 1) 8)
+            }
+            if ($fullDraw -or -not $rowY.ContainsKey("Desc")) {
+                $descRows = 1
+                for ($r = 0; $r -lt $totalRows; $r++) {
+                    if (-not (& $isSep $r)) { $descRows = [Math]::Max($descRows, (& $wrapDesc $r).Count) }
+                }
+                $descRows = [Math]::Min($descRows, 4)
+            }
+            $descParts = & $wrapDesc $cursor
+            $descLines = for ($i = 0; $i -lt $descRows; $i++) {
+                $t = if ($i -lt $descParts.Count) { $descParts[$i] } else { "" }
+                ConvertTo-AnsiText (Format-PadRight $t $width) "Gray"
+            }
+            $descLine = @($descLines) -join "$eol$([Environment]::NewLine)"
 
             if (-not $fullDraw -and $rowY.ContainsKey("Desc")) {
                 # 局部重繪：只更新前後焦點列、執行列與說明列
@@ -551,6 +613,8 @@ function Invoke-InteractiveMenu {
                     [void]$sb.Append("$esc[$($rowY[$r] - $vTop);1H" + (& $renderRow $r ($r -eq $cursor)) + $eol)
                 }
                 [void]$sb.Append("$esc[$($rowY.Desc - $vTop);1H$descLine$eol")
+                # 游標停回說明列下方的空白行（與整頁重繪後相同），避免選單結束或執行動作時的輸出接在說明列尾端並覆蓋說明列
+                [void]$sb.Append("$esc[$($rowY.After - $vTop);1H")
                 [Console]::Write($sb.ToString())
             } else {
                 [Console]::Write("$esc[H$esc[2J")
@@ -584,8 +648,10 @@ function Invoke-InteractiveMenu {
                 for ($r = $pageCount; $r -lt $totalRows; $r++) { & $addRow $r }
                 $lines.Add($divider)
                 $rowY.Desc = $top + $lines.Count + 1
-                $lines.Add($descLine)
-                $lines.Add((ConvertTo-AnsiText (Format-PadRight (& $getHint) $width) "DarkCyan"))
+                foreach ($dl in @($descLines)) { $lines.Add($dl) }
+                $hintLines = & $getHintLines
+                foreach ($h in $hintLines) { $lines.Add((ConvertTo-AnsiText (Format-PadRight $h $width) "DarkCyan")) }
+                $rowY.After = $top + $lines.Count + 1   # 選單下方第一個空白行（游標停駐點）
                 [Console]::Write((($lines | ForEach-Object { $_ + $eol }) -join [Environment]::NewLine) + [Environment]::NewLine + $script:AnsiMap.ClearDown)
             }
 
@@ -687,6 +753,8 @@ function Invoke-InteractiveMenu {
             }
         }
     } finally {
+        # 離開選單時與後續輸出（狀態訊息、下載進度等）間隔一行
+        if ($rowY.ContainsKey("Desc")) { [Console]::WriteLine("") }
         [Console]::CursorVisible = $true
     }
 }
@@ -710,7 +778,7 @@ function Select-MenuOption {
 if ($MyInvocation.MyCommand.ScriptBlock.Module) {
     # 匯出清單需放在變數中：dev_build.ps1 封裝時只移除 Export-ModuleMember 這一行
     $exports = @(
-        "Get-DisplayWidth", "Format-PadRight", "Get-UiContentWidth", "Get-LineDivider",
+        "Get-DisplayWidth", "Format-PadRight", "Split-DisplayLines", "Get-UiContentWidth", "Get-LineDivider",
         "Write-Status", "Show-Header", "Show-Screen", "Write-InfoLine", "Write-StepBanner", "Show-EnvironmentReport", "Wait-UserPause",
         "Confirm-CursorYesNo", "Read-MenuInput", "Set-MenuMouseEnabled", "Get-MenuMouseEnabled", "New-ExitButton", "Invoke-InteractiveMenu", "Select-MenuOption"
     )

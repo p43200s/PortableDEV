@@ -36,6 +36,8 @@
     - 新增 `HOMEDRIVE`／`HOMEPATH`、`XDG_CONFIG_HOME`／`XDG_CACHE_HOME`／`XDG_DATA_HOME`／`XDG_STATE_HOME` 與 `CUDA_CACHE_PATH`（NVIDIA 核心快取原本會寫入主機 `%APPDATA%\NVIDIA\ComputeCache`）。
     - **Git Credential Manager** 改用 DPAPI 加密檔存於 `data\.gcm\store`，不再寫入 Windows 認證管理員。**注意**：DPAPI 檔案綁定電腦與 Windows 帳號，換電腦後需要重新登入一次 Git 遠端。
     - 更新檢查不再於 `data` 不存在時寫入主機 `%TEMP%`。
+- **選單結束後的輸出覆蓋說明列 (`ui_toolkit.psm1`)**：局部重繪後游標停在說明列尾端，選單結束或執行動作時的訊息（如安裝 llama.cpp 時的「正在取得發行檔清單」）會接在說明列後面並覆蓋操作提示列。局部重繪後游標改停回選單下方的空白行，離開選單時再空一行。
+- **長文字截斷與折行錯亂 (`ui_toolkit.psm1`)**：選單說明列與操作提示列過長時不再以「...」截斷，改為自動折行（說明列依最長的說明固定行數，移動焦點時版面不跳動）；「是／否」對話框的提示文字過長時，選項改到下一行，避免重繪時留下折行殘影。操作提示改為 `[F8] 開／關滑鼠`。
 - **conhost 局部重繪錯位 (`ui_toolkit.psm1`)**：傳統主控台的清除畫面會捲動可視區，局部重繪的游標定位改為扣除 `WindowTop`，修正方向鍵移動後焦點列與說明列畫到錯誤位置的問題（Windows Terminal 不受影響）。
 
 ### 已知限制

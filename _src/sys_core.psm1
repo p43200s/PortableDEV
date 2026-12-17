@@ -276,6 +276,25 @@ function Set-SandboxEnvironment {
     [Environment]::SetEnvironmentVariable("APPDATA",      (Join-Path $dataDir "AppData\Roaming"), "Process")
     [Environment]::SetEnvironmentVariable("LOCALAPPDATA", (Join-Path $dataDir "AppData\Local"), "Process")
 
+    # 舊式工具以 HOMEDRIVE + HOMEPATH 組合家目錄
+    $drive = [System.IO.Path]::GetPathRoot($dataDir).TrimEnd('\')
+    [Environment]::SetEnvironmentVariable("HOMEDRIVE", $drive, "Process")
+    [Environment]::SetEnvironmentVariable("HOMEPATH",  $dataDir.Substring($drive.Length), "Process")
+
+    # 暫存目錄導向沙盒（npm / uv / Claude / Add-Type 編譯暫存檔不再留在主機 %TEMP%）
+    $tempDir = Join-Path $dataDir "Temp"
+    [Environment]::SetEnvironmentVariable("TEMP", $tempDir, "Process")
+    [Environment]::SetEnvironmentVariable("TMP",  $tempDir, "Process")
+
+    # XDG 基礎目錄（OpenCode 等跨平台工具的設定 / 快取 / 資料 / 狀態）
+    [Environment]::SetEnvironmentVariable("XDG_CONFIG_HOME", (Join-Path $dataDir ".config"), "Process")
+    [Environment]::SetEnvironmentVariable("XDG_CACHE_HOME",  (Join-Path $dataDir ".cache"), "Process")
+    [Environment]::SetEnvironmentVariable("XDG_DATA_HOME",   (Join-Path $dataDir ".local\share"), "Process")
+    [Environment]::SetEnvironmentVariable("XDG_STATE_HOME",  (Join-Path $dataDir ".local\state"), "Process")
+
+    # NVIDIA CUDA JIT 核心快取（預設寫入主機 %APPDATA%\NVIDIA\ComputeCache）
+    [Environment]::SetEnvironmentVariable("CUDA_CACHE_PATH", (Join-Path $dataDir ".cache\nv"), "Process")
+
     # 使用者層級 PowerShell 模組路徑改指向沙盒（移除主機「文件\WindowsPowerShell\Modules」）
     $sandboxModules = Join-Path $dataDir "Documents\WindowsPowerShell\Modules"
     $modPaths = @(([string]$env:PSModulePath -split ';') | Where-Object {
@@ -294,6 +313,7 @@ function Initialize-PortableDirs {
         "data\.config", "data\.local\bin", "data\.uv", "data\.uv\python",
         "data\vscode\user-data\User", "data\vscode\extensions",
         "data\.config\opencode", "data\.claude", "data\.codex", "data\.gradle", "data\logs",
+        "data\Temp", "data\.cache", "data\.cache\nv", "data\.local\share", "data\.local\state", "data\.gcm",
         "Models"
     )
     foreach ($d in $dirs) {
@@ -301,6 +321,13 @@ function Initialize-PortableDirs {
         if (-not (Test-Path -LiteralPath $fullPath)) {
             New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
         }
+    }
+
+    # 沙盒暫存目錄：每次啟動清除超過 7 天的項目（使用中被鎖定的檔案略過）
+    $tempDir = Join-Path $RootDir "data\Temp"
+    $cutoff  = (Get-Date).AddDays(-7)
+    foreach ($item in @(Get-ChildItem -LiteralPath $tempDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cutoff })) {
+        try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop } catch {}
     }
 
     $ocAgentsFile = Join-Path $RootDir "data\.config\opencode\AGENTS.md"

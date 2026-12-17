@@ -23,12 +23,7 @@ function Invoke-SelfUpdateCheck {
     )
 
     # 自動檢查模式下，24 小時內已檢查過則直接跳過，避免每次開啟都等待 GitHub API
-    $dataDir = Join-Path $RootDir "data"
-    $chkFile = if (Test-Path $dataDir) {
-        Join-Path $dataDir ".update_check.txt"
-    } else {
-        Join-Path $env:TEMP "PortableDEV_UpdateCheck.txt"
-    }
+    $chkFile = Join-Path $RootDir "data\.update_check.txt"
 
     if ($SilentIfLatest -and (Test-Path $chkFile)) {
         try {

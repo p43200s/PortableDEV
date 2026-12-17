@@ -15,6 +15,8 @@ try {
     # <DEV_ONLY_END>
 
     Initialize-PortableDirs -RootDir $RootDir
+    # 主程式本身也進入沙盒：Add-Type 編譯暫存、llama-server（CUDA 快取）等子程序皆不寫入主機
+    Set-SandboxEnvironment -RootDir $RootDir
     Invoke-SelfUpdateCheck -RootDir $RootDir -SilentIfLatest
 
     # 呼叫統一執行期服務（單檔模式為記憶體函式，開發模式為外部腳本）

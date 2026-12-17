@@ -21,6 +21,11 @@
             RequiredFor = @("VSCode", "Shell", "Android")
             DependsOn   = @()
             Paths       = @("cmd", "usr\bin")
+            # Git Credential Manager 預設寫入 Windows 認證管理員（主機）；改以 DPAPI 加密檔存於沙盒
+            Env         = @{
+                GCM_CREDENTIAL_STORE = "dpapi"
+                GCM_DPAPI_STORE_PATH = "{DATA}\.gcm\store"
+            }
             VerifyCmd   = "git --version"
         }
         jdk17 = @{

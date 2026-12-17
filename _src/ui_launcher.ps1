@@ -12,11 +12,27 @@ try {
     if (-not (Get-Module -Name "ui_toolkit")) { Import-Module (Join-Path $PSScriptRoot "ui_toolkit.psm1") -Global }
     . (Join-Path $PSScriptRoot "sys_updater.ps1")
     . (Join-Path $PSScriptRoot "svc_ai_runtime.ps1")
+    . (Join-Path $PSScriptRoot "svc_claude.ps1")
     # <DEV_ONLY_END>
+
+    # 命令列參數（捷徑 / 開機自動啟動使用）：--claude 直接啟動 Claude Code、--claude-rc 直接啟動 Remote Control
+    # 讀取後立即清除，避免傳給之後啟動的子程序
+    $launchArgs = @(([string]$env:PORTABLE_DEV_ARGS) -split '\s+' | Where-Object { $_ })
+    $env:PORTABLE_DEV_ARGS = $null
+    $directMode = if ($launchArgs -contains "--claude-rc") { "rc" } elseif ($launchArgs -contains "--claude") { "code" } else { $null }
 
     Initialize-PortableDirs -RootDir $RootDir
     # 主程式本身也進入沙盒：Add-Type 編譯暫存、llama-server（CUDA 快取）等子程序皆不寫入主機
     Set-SandboxEnvironment -RootDir $RootDir
+    try { Repair-ClaudeShortcuts -RootDir $RootDir } catch {}
+
+    if ($directMode) {
+        # 直接模式：略過更新檢查與主選單，Claude 結束後回收 llama-server 並關閉
+        try { Start-ClaudeSession -RootDir $RootDir -Mode $directMode -Direct }
+        finally { [void](Stop-LlamaServerBackground -RootDir $RootDir -Quiet) }
+        return
+    }
+
     Invoke-SelfUpdateCheck -RootDir $RootDir -SilentIfLatest
 
     # 呼叫統一執行期服務（單檔模式為記憶體函式，開發模式為外部腳本）
@@ -98,6 +114,7 @@ try {
         @{ Key = "2"; Label = "CMD 控制台";   Desc = "開啟可攜式 CMD 終端機";              Action = { Start-EnvironmentProfile -Choice "2" } }
         @{ Key = "3"; Label = "PowerShell";   Desc = "開啟可攜式 PowerShell 終端機";       Action = { Start-EnvironmentProfile -Choice "3" } }
         @{ Key = "4"; Label = "Android 除錯"; Desc = "強制掛載 OpenJDK 17 與 Android CLI"; Action = { Start-EnvironmentProfile -Choice "4" } }
+        @{ Key = "5"; Label = "Claude Code";  Desc = "在 workspace 啟動 Claude Code / Remote Control、開機自動啟動、獨立捷徑與本機模型協作"; Action = { Show-ClaudeMenu -RootDir $RootDir } }
         @{ Separator = $true }
         @{
             Key = "L"; Label = "啟動/停止 Llama"

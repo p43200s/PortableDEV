@@ -68,6 +68,14 @@ $svcAiRaw = Get-Content -LiteralPath $svcAiPath -Raw -Encoding UTF8
 $chunks.Add("# --- svc_ai_runtime.ps1 ---")
 $chunks.Add($svcAiRaw.Trim())
 
+# 4c. 合併 Claude Code 整合服務 svc_claude.ps1（函式皆已宣告為 global:）
+$svcClaudePath = Join-Path $srcDir "svc_claude.ps1"
+if (-not (Test-Path $svcClaudePath)) {
+    throw "找不到 Claude 整合服務腳本: $svcClaudePath"
+}
+$chunks.Add("# --- svc_claude.ps1 ---")
+$chunks.Add((Get-Content -LiteralPath $svcClaudePath -Raw -Encoding UTF8).Trim())
+
 # 5. 合併獨立功能腳本（sys_updater.ps1 直接注入全域函式；ui_tool_manager.ps1 封裝為 Show-ToolManagerMenu）
 $sysUpdaterPath = Join-Path $srcDir "sys_updater.ps1"
 if (Test-Path $sysUpdaterPath) {
@@ -125,6 +133,7 @@ chcp 65001 >nul
 set "PORTABLE_DEV_ROOT=%~dp0"
 if "%PORTABLE_DEV_ROOT:~-1%"=="\" set "PORTABLE_DEV_ROOT=%PORTABLE_DEV_ROOT:~0,-1%"
 set "PORTABLE_DEV_FILE=%~f0"
+set "PORTABLE_DEV_ARGS=%*"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "try { & ([ScriptBlock]::Create((Get-Content -LiteralPath $env:PORTABLE_DEV_FILE -Raw -Encoding UTF8))) } catch { Write-Host \"`n[FATAL ERROR] $($_.Exception.Message)\" -ForegroundColor Red; Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray; Read-Host '按 Enter 結束' }"
 exit /b %ERRORLEVEL%
 #>

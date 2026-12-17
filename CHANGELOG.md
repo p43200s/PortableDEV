@@ -1,5 +1,17 @@
 # 更新日誌
 
+## [0.6.2] - 2026-12-17
+
+### 新增
+
+- **Rust 開發環境 (`app_rust.ps1` / `sys_config.psd1`)**：工具管理中心新增 `Rust (rustup)`（Runtime 分類），掛載於 VS Code、CMD、PowerShell 與 Claude Code 環境。
+    - 下載官方 `rustup-init.exe`（SHA-256 校驗）安裝穩定版工具鏈，含 `rustfmt` 與 `clippy`；以 `--no-modify-path` 安裝，不寫入使用者 PATH 與「新增/移除程式」登錄項目。
+    - `RUSTUP_HOME` / `CARGO_HOME` 指向 `apps\Rust\rustup` 與 `apps\Rust\cargo`，PATH 加入 `cargo\bin`；移除工具時一併清除。
+    - 安裝時選擇 **GNU**（自帶 MinGW 連結器，免安裝，建議）或 **MSVC**（需主機的 Visual Studio Build Tools，會以 `vswhere` 偵測並提示）。ARM64 僅提供 MSVC。
+    - 已安裝時以 `rustup` 就地更新與切換工具鏈，保留 crates 快取與 `cargo install` 的工具。線上版本取自 `rust-lang/rust` 最新正式版，本地版本取自 `rustc --version`。
+    - 已安裝 VS Code 時自動加裝 `rust-lang.rust-analyzer` 擴充套件。
+    - 環境報告新增「Cargo 目錄」；沙盒洩漏檢測 (`dev_sandbox_audit.ps1`) 加入 `rustup show home` / `cargo --version`。
+
 ## [0.6.1] - 2026-12-17
 
 ### 新增

@@ -11,6 +11,7 @@
 | **Core** | **Portable Git** | [Git for Windows](https://gitforwindows.org/) | Git 版本控制工具。 |
 | **Runtime** | **OpenJDK 17** | [Eclipse Adoptium](https://adoptium.net/) | Java 開發套件；為 **Android CLI** 提供環境掛載。 |
 | **Runtime** | **OpenJDK 25** | [Eclipse Adoptium](https://adoptium.net/) | Java 開發套件。 |
+| **Runtime** | **Rust** | [rustup](https://rustup.rs/) | Rust 穩定版工具鏈（cargo、rustc、rustfmt、clippy）；預設 GNU 工具鏈自帶連結器，免安裝 Visual Studio。 |
 | **Runtime** | **Node.js LTS** | [Node.js](https://nodejs.org/) | JavaScript 執行環境；支援各類前端工具運作。 |
 | **Runtime** | **uv** | [astral-sh/uv](https://github.com/astral-sh/uv) | Python 版本與套件管理器。 |
 | **Runtime** | **llama.cpp** | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | 本地端 LLM 推論引擎。 |
@@ -26,6 +27,15 @@
 - **GPU 運算後端**：安裝 `llama.cpp` 時可依顯示卡選擇 **CUDA 12**、**CUDA 13** 或通用 **Vulkan** 後端。
 - **GGUF 模型庫**：內建 **Gemma 4 26B A4B**、**Qwen3-Coder-30B-A3B**、**DeepSeek-R1-Distill-Qwen-7B**、**Devstral-Small 24B** 與 **Qwen4-35B-A3B** 清單，支援輸入 `.gguf` 網址（轉換 Hugging Face `/blob/` 連結）並儲存於管理清單中。
 - **硬體參數檔位**：提供 **8G**、**12~16G**、**20~24G** 與 **32G 以上** 四個檔位，在獨立頁面中選擇；可綁定給個別模型（切換模型時自動套用），並依偵測到的 VRAM 標示建議檔位。
+
+### 🦀 Rust 開發環境
+
+- **安裝位置**：rustup 與工具鏈放在 `apps\Rust\rustup`（`RUSTUP_HOME`），cargo 與 crates 快取放在 `apps\Rust\cargo`（`CARGO_HOME`）。不會修改主機的 PATH 或登錄檔，移除工具時一併清除。
+- **兩種工具鏈**：安裝時選擇。
+    - **GNU（建議）**：`x86_64-pc-windows-gnu` 自帶 MinGW 連結器，免安裝、免系統管理員權限，隨身碟可直接使用。純 Rust 專案可直接編譯；需要編譯 C/C++ 原始碼的 crate（`cc`、`bindgen` 等）須另備 gcc / clang。
+    - **MSVC**：Windows 官方 ABI，需主機另外安裝 Visual Studio Build Tools（C++ 建置工具）。安裝時會自動偵測並提示。
+- **就地更新**：更新時以 `rustup` 更新工具鏈，保留 crates 快取與 `cargo install` 安裝的工具；也可藉此切換 GNU / MSVC。
+- **VS Code**：已安裝 VS Code 時自動加裝 `rust-analyzer` 擴充套件。
 
 ### 🤝 Claude Code × 本機模型協作
 
@@ -58,6 +68,7 @@ PortableDEV/
 │   ├── app_claude.ps1           # Anthropic Claude Code 安裝模組
 │   ├── app_git.ps1              # Portable Git 安裝模組
 │   ├── app_llamacpp.ps1         # llama.cpp 安裝模組
+│   ├── app_rust.ps1             # Rust（rustup / cargo）安裝模組
 │   ├── app_uv.ps1               # uv 安裝模組
 │   ├── app_vscode.ps1           # VS Code 安裝模組
 │   ├── dev_build.ps1            # 單一執行檔 (Polyglot .bat) 打包工具
@@ -139,4 +150,4 @@ PortableDEV/
 
 ## 📄 授權條款
 
-* 本專案採用 MIT License 授權。整合之第三方工具（Git、OpenJDK、uv、Node.js、llama.cpp、Android SDK、VS Code、Antigravity CLI、OpenAI Codex CLI、Claude Code、OpenCode）各自受其原始授權條款規範。
+* 本專案採用 MIT License 授權。整合之第三方工具（Git、OpenJDK、uv、Rust、Node.js、llama.cpp、Android SDK、VS Code、Antigravity CLI、OpenAI Codex CLI、Claude Code、OpenCode）各自受其原始授權條款規範。

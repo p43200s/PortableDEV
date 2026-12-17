@@ -49,7 +49,7 @@ try {
     function Start-EnvironmentProfile {
         param([string]$Choice)
 
-        $devTools   = @("git", "jdk25", "uv", "nodejs", "llamacpp", "agy", "codex", "claude", "opencode")
+        $devTools   = @("git", "jdk25", "uv", "rust", "nodejs", "llamacpp", "agy", "codex", "claude", "opencode")
         $profileMap = @{
             "1" = @{ Title = "Portable VS Code";                Tools = $devTools + "vscode";                         Required = @("vscode") }
             "2" = @{ Title = "Portable Dev CMD";                Tools = $devTools;                                    Required = @() }

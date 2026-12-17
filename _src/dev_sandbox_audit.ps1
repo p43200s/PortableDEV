@@ -45,7 +45,7 @@ $before = Get-HostSnapshot
 $start  = Get-Date
 
 Initialize-PortableDirs -RootDir $RootDir
-$devTools = @("git", "jdk25", "uv", "nodejs", "llamacpp", "agy", "codex", "claude", "opencode")
+$devTools = @("git", "jdk25", "uv", "rust", "nodejs", "llamacpp", "agy", "codex", "claude", "opencode")
 $mounted  = @(Mount-PortableProfile -RootDir $RootDir -ToolKeys $devTools)
 Write-Host "[INFO] 已掛載：$($mounted -join ', ')" -ForegroundColor Cyan
 Write-Host "[INFO] TEMP = $env:TEMP" -ForegroundColor DarkGray
@@ -58,6 +58,8 @@ $probes = @(
     @{ Tool = "nodejs";   Cmd = "npm config get prefix" }
     @{ Tool = "uv";       Cmd = "uv python list --only-installed" }
     @{ Tool = "uv";       Cmd = "uv cache dir" }
+    @{ Tool = "rust";     Cmd = "rustup show home" }
+    @{ Tool = "rust";     Cmd = "cargo --version" }
     @{ Tool = "git";      Cmd = "git config --global --list --show-origin" }
     @{ Tool = "jdk25";    Cmd = "java -XshowSettings:properties -version" }
     @{ Tool = "claude";   Cmd = "claude --version" }

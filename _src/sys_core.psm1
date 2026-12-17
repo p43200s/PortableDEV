@@ -1058,6 +1058,9 @@ function Get-EnvironmentCheckReport {
     if (-not [string]::IsNullOrWhiteSpace($env:UV_PYTHON_INSTALL_DIR)) {
         $envSummary += @{ Label = "UV Python 目錄"; Value = $env:UV_PYTHON_INSTALL_DIR }
     }
+    if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
+        $envSummary += @{ Label = "Cargo 目錄"; Value = $env:CARGO_HOME }
+    }
     if (-not [string]::IsNullOrWhiteSpace($env:GEMINI_CLI_HOME)) {
         $envSummary += @{ Label = "Agy 設定目錄"; Value = $env:GEMINI_CLI_HOME }
     }

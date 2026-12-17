@@ -1,6 +1,6 @@
 ﻿@{
     AppName = "可攜式開發環境啟動器"
-    AppVer  = "0.6.1"
+    AppVer  = "0.6.2"
 
     # 定義分類顯示名稱與篩選循環順序
     Categories = @{
@@ -84,6 +84,22 @@
                 UV_TOOL_BIN_DIR       = "{DATA}\.local\bin"
             }
             VerifyCmd   = "python --version"
+        }
+        rust = @{
+            Category    = "Runtime"
+            Order       = 45
+            Name        = "Rust (rustup)"
+            Desc        = "Rust 穩定版工具鏈：rustup / cargo / rustc / rustfmt / clippy（GNU 自帶連結器免安裝，或 MSVC 工具鏈）"
+            Installer   = "rust"
+            Dir         = "Rust"
+            RequiredFor = @("VSCode", "Shell")
+            DependsOn   = @()
+            Paths       = @("cargo\bin")
+            Env         = @{
+                RUSTUP_HOME = "{APP}\rustup"
+                CARGO_HOME  = "{APP}\cargo"
+            }
+            VerifyCmd   = "rustc --version"
         }
         nodejs = @{
             Category    = "Runtime"

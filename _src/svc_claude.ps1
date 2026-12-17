@@ -3,7 +3,7 @@
 # 函式皆宣告為 global:，開發模式由 ui_launcher.ps1 dot-source，單檔模式由 dev_build.ps1 直接合併
 # ==============================================================================
 
-$global:PortableClaudeDevTools = @("git", "jdk25", "uv", "nodejs", "llamacpp", "agy", "codex", "claude", "opencode")
+$global:PortableClaudeDevTools = @("git", "jdk25", "uv", "rust", "nodejs", "llamacpp", "agy", "codex", "claude", "opencode")
 $global:PortableClaudeSkillVersion = "2"
 
 # ==============================================================================

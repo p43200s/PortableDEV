@@ -172,10 +172,146 @@ function Show-EnvironmentReport {
     [Console]::Write($sb.ToString())
 }
 
+# ==============================================================================
+# 滑鼠輸入（Win32 ReadConsoleInput；僅在等待輸入期間開啟滑鼠模式並暫停 QuickEdit，返回前還原）
+# ==============================================================================
+
+$script:MouseReady = $null
+$script:MouseSrc = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class PortableDevConsoleInput
+{
+    [StructLayout(LayoutKind.Explicit, CharSet = CharSet.Unicode, Size = 20)]
+    private struct INPUT_RECORD
+    {
+        [FieldOffset(0)] public ushort EventType;
+        [FieldOffset(4)] public int KeyDown;
+        [FieldOffset(10)] public ushort VirtualKeyCode;
+        [FieldOffset(4)] public short MouseX;
+        [FieldOffset(6)] public short MouseY;
+        [FieldOffset(8)] public uint ButtonState;
+        [FieldOffset(16)] public uint EventFlags;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetConsoleMode(IntPtr h, out uint m);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetConsoleMode(IntPtr h, uint m);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr h, uint ms);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "PeekConsoleInputW")]
+    private static extern bool PeekConsoleInput(IntPtr h, [Out] INPUT_RECORD[] buf, uint len, out uint read);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "ReadConsoleInputW")]
+    private static extern bool ReadConsoleInput(IntPtr h, [Out] INPUT_RECORD[] buf, uint len, out uint read);
+
+    public static int X;
+    public static int Y;
+    private static bool _left;
+    private static bool _right;
+
+    public static bool Available()
+    {
+        uint m;
+        return GetConsoleMode(GetStdHandle(-10), out m);
+    }
+
+    private static bool IsModifier(ushort vk)
+    {
+        return vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x14 || vk == 0x5B || vk == 0x5C || vk == 0x90 || vk == 0x91 || vk == 0;
+    }
+
+    // 回傳 0 = 有按鍵可由 Console.ReadKey 讀取；1 = 左鍵單擊；2 = 左鍵雙擊；3 = 滾輪上；4 = 滾輪下；5 = 右鍵
+    public static int Wait()
+    {
+        IntPtr h = GetStdHandle(-10);
+        uint old;
+        if (!GetConsoleMode(h, out old)) { return 0; }
+        // ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS，並暫停 ENABLE_QUICK_EDIT_MODE
+        SetConsoleMode(h, (old | 0x10u | 0x80u) & ~0x40u);
+        try
+        {
+            INPUT_RECORD[] buf = new INPUT_RECORD[1];
+            uint n;
+            while (true)
+            {
+                WaitForSingleObject(h, 0xFFFFFFFF);
+                if (!PeekConsoleInput(h, buf, 1, out n) || n == 0) { continue; }
+                INPUT_RECORD r = buf[0];
+                if (r.EventType == 1 && r.KeyDown != 0 && !IsModifier(r.VirtualKeyCode)) { return 0; }
+                ReadConsoleInput(h, buf, 1, out n);
+                if (r.EventType != 2) { continue; }
+
+                X = r.MouseX;
+                Y = r.MouseY;
+                bool left  = (r.ButtonState & 1u) != 0;
+                bool right = (r.ButtonState & 2u) != 0;
+                if (r.EventFlags == 4u) { return ((short)(r.ButtonState >> 16)) > 0 ? 3 : 4; }
+                if (r.EventFlags == 2u)
+                {
+                    _left = left;
+                    if (left) { return 2; }
+                    continue;
+                }
+                if (r.EventFlags == 0u)
+                {
+                    bool wasL = _left, wasR = _right;
+                    _left = left;
+                    _right = right;
+                    if (left && !wasL) { return 1; }
+                    if (right && !wasR) { return 5; }
+                }
+            }
+        }
+        finally
+        {
+            SetConsoleMode(h, old);
+        }
+    }
+}
+'@
+
+function Initialize-MouseInput {
+    if ($null -ne $script:MouseReady) { return $script:MouseReady }
+    $script:MouseReady = $false
+    try {
+        if ([Console]::IsInputRedirected) { return $false }
+        if (-not ('PortableDevConsoleInput' -as [type])) {
+            Add-Type -TypeDefinition $script:MouseSrc -Language CSharp -ErrorAction Stop
+        }
+        $script:MouseReady = [bool][PortableDevConsoleInput]::Available()
+    } catch {
+        $script:MouseReady = $false
+    }
+    return $script:MouseReady
+}
+
+# 讀取一筆輸入：鍵盤回傳 ConsoleKeyInfo；滑鼠回傳 @{ Mouse = $true; Kind = Click|DoubleClick|WheelUp|WheelDown|RightClick; X; Y }
+function Read-MenuInput {
+    if (Initialize-MouseInput) {
+        while ($true) {
+            $kind = [PortableDevConsoleInput]::Wait()
+            if ($kind -eq 0) { break }
+            $name = @{ 1 = "Click"; 2 = "DoubleClick"; 3 = "WheelUp"; 4 = "WheelDown"; 5 = "RightClick" }[$kind]
+            return @{ Mouse = $true; Kind = $name; X = [PortableDevConsoleInput]::X; Y = [PortableDevConsoleInput]::Y }
+        }
+    }
+    return [Console]::ReadKey($true)
+}
+
+function New-SyntheticKey {
+    param([ConsoleKey]$Key, [char]$Char = [char]0)
+    return [ConsoleKeyInfo]::new($Char, $Key, $false, $false, $false)
+}
+
 function Wait-UserPause {
     param([string]$Message = "<< 按任意鍵繼續 >>")
     [Console]::WriteLine("`n  " + (ConvertTo-AnsiText $Message "DarkGray"))
-    [void][Console]::ReadKey($true)
+    while ($true) {
+        $inp = Read-MenuInput
+        # 滾輪不視為「繼續」，避免捲動畫面時意外離開
+        if ($inp -is [hashtable] -and $inp.Kind -in "WheelUp", "WheelDown") { continue }
+        return
+    }
 }
 
 # 清除畫面並顯示標題（各功能頁共用的開頭）
@@ -205,10 +341,26 @@ function Confirm-CursorYesNo {
     [Console]::CursorVisible = $false
     [Console]::WriteLine("")
     try {
+        # 滑鼠點選區域（每個選項顯示寬度 = 標籤寬 + 4）
+        $optW   = (Get-DisplayWidth "是 (Y)") + 4
+        $yesX   = 2 + (Get-DisplayWidth $Prompt) + 2
+        $noX    = $yesX + $optW + 1
         while ($true) {
+            $lineY = [Console]::CursorTop
             [Console]::Write("`r  " + (ConvertTo-AnsiText $Prompt "Yellow") + "  " + (& $option "是 (Y)" $selectedYes) + " " +
                              (& $option "否 (N)" (-not $selectedYes)) + $script:AnsiMap.ClearEol)
-            $key = [Console]::ReadKey($true).Key
+            $inp = Read-MenuInput
+            if ($inp -is [hashtable]) {
+                if ($inp.Kind -in "Click", "DoubleClick" -and $inp.Y -eq $lineY) {
+                    $hit = if ($inp.X -ge $yesX -and $inp.X -lt $yesX + $optW) { $true }
+                           elseif ($inp.X -ge $noX -and $inp.X -lt $noX + $optW) { $false }
+                    if ($null -ne $hit) { [Console]::WriteLine(""); return $hit }
+                } elseif ($inp.Kind -in "WheelUp", "WheelDown") {
+                    $selectedYes = -not $selectedYes
+                }
+                continue
+            }
+            $key = $inp.Key
             if ($key -in [ConsoleKey]::LeftArrow, [ConsoleKey]::RightArrow, [ConsoleKey]::UpArrow, [ConsoleKey]::DownArrow, [ConsoleKey]::Tab) {
                 $selectedYes = -not $selectedYes
                 continue
@@ -296,7 +448,7 @@ function Invoke-InteractiveMenu {
     $paged      = $Multi -or $PSBoundParameters.ContainsKey("PageSize")   # 單選模式需明確指定 -PageSize 才分頁
     $fixedW     = 0
     foreach ($c in $Columns) { $fixedW += [int]$c.Width }
-    if (-not $Hint) { $Hint = if ($Multi) { "  操作：[↑/↓] 移動  [Space] 勾選" } else { "  操作：[↑/↓] 移動游標   [Enter] 確認" } }
+    if (-not $Hint) { $Hint = if ($Multi) { "  操作：[↑/↓] 移動  [Space] 勾選   滑鼠：點選勾選、滾輪移動" } else { "  操作：[↑/↓] 移動游標   [Enter] 確認   滑鼠：點兩下執行、右鍵返回" } }
 
     $isSep = { param([int]$r) $r -lt $pageCount -and $Items[$startIdx + $r].Separator }
 
@@ -405,7 +557,8 @@ function Invoke-InteractiveMenu {
                 if ($paged) {
                     # 分頁模式固定清單區高度（補空行並保留頁碼列），篩選或翻頁後下方按鈕不會跳動
                     for ($r = [Math]::Max(1, $pageCount); $r -lt $pageSz; $r++) { $lines.Add("") }
-                    $pageText = if ($pages -gt 1) { "  第 {0} / {1} 頁（[←/→] 翻頁）" -f ($pageIdx + 1), $pages } else { "" }
+                    $pageText = if ($pages -gt 1) { "  第 {0} / {1} 頁（[←/→] 翻頁，或點此列左/右半邊）" -f ($pageIdx + 1), $pages } else { "" }
+                    $rowY.Page = $top + $lines.Count + 1
                     $lines.Add((ConvertTo-AnsiText $pageText "DarkGray"))
                 }
                 if ($totalRows -gt $pageCount) {
@@ -422,7 +575,36 @@ function Invoke-InteractiveMenu {
 
             $prevCursor  = $cursor
             $fullDraw    = $false
-            $keyInfo     = [Console]::ReadKey($true)
+            $keyInfo     = Read-MenuInput
+
+            # 滑鼠事件轉譯：單擊移動焦點、再點焦點列或雙擊 = Enter（多選清單 = 勾選）、滾輪 = 上下、右鍵 = 返回
+            if ($keyInfo -is [hashtable]) {
+                $m = $keyInfo
+                $keyInfo = $null
+                switch ($m.Kind) {
+                    "WheelUp" {
+                        $keyInfo = if ($paged -and $pages -gt 1 -and $cursor -eq 0) { New-SyntheticKey LeftArrow } else { New-SyntheticKey UpArrow }
+                    }
+                    "WheelDown" {
+                        $keyInfo = if ($paged -and $pages -gt 1 -and $cursor -eq $pageCount - 1) { New-SyntheticKey RightArrow } else { New-SyntheticKey DownArrow }
+                    }
+                    "RightClick" { if (-not $NoEscape) { $keyInfo = New-SyntheticKey Escape ([char]27) } }
+                    default {
+                        $lineNo = $m.Y + 1
+                        $hitRow = $null
+                        foreach ($rk in @($rowY.Keys)) { if ($rk -is [int] -and $rowY[$rk] -eq $lineNo) { $hitRow = $rk; break } }
+                        if ($null -ne $hitRow -and -not (& $isSep $hitRow)) {
+                            $wasFocused = ($hitRow -eq $cursor)
+                            $cursor = $hitRow
+                            if ($Multi -and $hitRow -lt $pageCount) { $keyInfo = New-SyntheticKey Spacebar ([char]' ') }
+                            elseif ($wasFocused -or $m.Kind -eq "DoubleClick") { $keyInfo = New-SyntheticKey Enter ([char]13) }
+                        } elseif ($paged -and $pages -gt 1 -and $rowY.ContainsKey("Page") -and $lineNo -eq $rowY.Page) {
+                            $keyInfo = if ($m.X -lt ($width / 2)) { New-SyntheticKey LeftArrow } else { New-SyntheticKey RightArrow }
+                        }
+                    }
+                }
+                if ($null -eq $keyInfo) { continue }   # 僅移動焦點：下一輪局部重繪
+            }
             $focusItem   = if ($cursor -lt $pageCount) { $Items[$startIdx + $cursor] } else { $null }
             $pickedItems = @($picked | Sort-Object | ForEach-Object { $Items[$_] })
 
@@ -503,7 +685,7 @@ if ($MyInvocation.MyCommand.ScriptBlock.Module) {
     $exports = @(
         "Get-DisplayWidth", "Format-PadRight", "Get-UiContentWidth", "Get-LineDivider",
         "Write-Status", "Show-Header", "Show-Screen", "Write-InfoLine", "Write-StepBanner", "Show-EnvironmentReport", "Wait-UserPause",
-        "Confirm-CursorYesNo", "New-ExitButton", "Invoke-InteractiveMenu", "Select-MenuOption"
+        "Confirm-CursorYesNo", "Read-MenuInput", "New-ExitButton", "Invoke-InteractiveMenu", "Select-MenuOption"
     )
     Export-ModuleMember -Function $exports
 }

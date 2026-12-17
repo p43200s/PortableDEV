@@ -1,5 +1,46 @@
 # 更新日誌
 
+## [0.6.0] - 2026-12-17
+
+### 新增
+
+- **Claude Code 獨立選單 (`svc_claude.ps1` / `ui_launcher.ps1`)**：
+    - 主選單新增 `[5] Claude Code`：在 `workspace` 資料夾啟動 Claude Code 或 Remote Control（`claude rc`），並顯示 Claude、本機模型、Llama 與協作 Skill 狀態。
+    - **收錄 Claude_RC**：單一執行檔支援命令列參數 `--claude`／`--claude-rc`，略過更新檢查與主選單直接啟動，結束時自動回收 llama-server；不再需要另外的 `Claude_RC.bat`。
+    - **開機自動啟動**：可開關，在主機「啟動」資料夾建立／移除以最小化視窗開啟的捷徑（這是 PortableDEV 唯一刻意寫入主機的位置，開啟前會先說明）。
+    - **建立獨立啟動捷徑**：在根目錄建立「Claude Code」與「Claude Code RC」捷徑，可選擇是否也放到主機桌面。
+    - **捷徑自我修復**：因單檔檔名帶版本號，啟動新版時會把指向同一根目錄舊版 `PortableDEV_*.bat` 的捷徑自動改指向目前版本。
+    - **啟動時一併啟動 Llama** 開關（設定存於 `data\launcher.json`）。
+- **Claude × 本機模型協作：local-coder Skill**：
+    - 啟動 Claude Code 時自動安裝 `data\.claude\skills\local-coder`（`SKILL.md` 與 `delegate.ps1`）。Claude 負責規劃、審查與除錯，把規格明確的寫碼工作透過 `opencode run` 委派給 llama.cpp 上的本機模型，完成後印出 `git status` 與 `git diff --stat` 供 Claude 審查。
+    - Skill 更新時只覆蓋使用者未修改過的檔案（以雜湊比對）；選單提供「重新安裝」強制覆寫。
+- **內建模型新增 Qwen4-35B-A3B (Q4_K_M)**（bartowski，約 34.7GB）。既有使用者的 `models.json` 會自動補入；若先前已用自訂網址加入同一檔案，保留原本的 Id 與啟用狀態，只更新名稱與說明。
+- **終端機介面支援滑鼠 (`ui_toolkit.psm1`)**：單擊移動焦點、再點一次或雙擊執行、多選清單點擊即勾選、滾輪上下移動（到頁首／頁尾自動翻頁）、點頁碼列左右半邊翻頁、右鍵返回；「是／否」對話框可直接點選。只在等待輸入時開啟滑鼠模式並暫停 QuickEdit，之後立即還原，不影響子程式的文字選取。
+- **沙盒洩漏檢測腳本 (`dev_sandbox_audit.ps1`，開發用)**：對主機使用者目錄拍快照，掛載完整環境並執行各工具常用指令後，列出主機上新增或變動的項目。
+
+### 調整
+
+- **硬體參數檔位改為獨立頁面並可綁定給各模型 (`ui_ai_manager.ps1` / `sys_core.psm1`)**：
+    - `[P]` 由循環切換改為表格選擇頁，列出各檔位的 `-ngl`、上下文、輸出上限與 KV 快取；`●` 標示生效中，`★` 標示依偵測到的 VRAM（`nvidia-smi`，或登錄檔）建議的檔位。
+    - `[Enter]` 綁定給目前模型、`[G]` 設為全域預設、`[X]` 解除綁定。切換模型時自動套用該模型綁定的檔位；模型清單新增「檔位」欄。
+    - OpenCode 同步時，各模型的上下文／輸出上限依其綁定檔位分別宣告。
+- **預設模型只植入一次**：`models.json` 新增 `SeededDefaults`。新版加入的預設模型只會補入一次，使用者「徹底刪除」後不會再出現。
+
+### 修復
+
+- **沙盒封閉性補強 (`sys_core.psm1` / `sys_config.psd1` / `ui_launcher.ps1`)**：
+    - `TEMP`／`TMP` 導向 `data\Temp`（每次啟動清除超過 7 天的項目），npm、uv、Claude Code 與 Add-Type 的暫存檔不再留在主機。
+    - 主程式本身在啟動時即進入沙盒，llama-server 等背景程序也不再使用主機環境。
+    - 新增 `HOMEDRIVE`／`HOMEPATH`、`XDG_CONFIG_HOME`／`XDG_CACHE_HOME`／`XDG_DATA_HOME`／`XDG_STATE_HOME` 與 `CUDA_CACHE_PATH`（NVIDIA 核心快取原本會寫入主機 `%APPDATA%\NVIDIA\ComputeCache`）。
+    - **Git Credential Manager** 改用 DPAPI 加密檔存於 `data\.gcm\store`，不再寫入 Windows 認證管理員。**注意**：DPAPI 檔案綁定電腦與 Windows 帳號，換電腦後需要重新登入一次 Git 遠端。
+    - 更新檢查不再於 `data` 不存在時寫入主機 `%TEMP%`。
+- **conhost 局部重繪錯位 (`ui_toolkit.psm1`)**：傳統主控台的清除畫面會捲動可視區，局部重繪的游標定位改為扣除 `WindowTop`，修正方向鍵移動後焦點列與說明列畫到錯誤位置的問題（Windows Terminal 不受影響）。
+
+### 已知限制
+
+- **Android `.android` 目錄聯接**：adb 在 Windows 上固定以系統 API 取得主機家目錄，無法用環境變數導向沙盒，所以維持原本的做法：在主機建立指向沙盒的目錄聯接，或同步金鑰。
+- **Qwen4-35B-A3B 不支援 `--cache-reuse`**：實測 llama-server 會停用此功能，而且連共同前綴都不會重用（混合式注意力架構）。OpenCode 每次呼叫都會重新處理完整 prompt（約 3.5～4.7 萬 token，RTX 3090 Ti 約 10～15 秒），因此未加入此參數。
+
 ## [0.5.2] - 2026-12-06
 
 ### 修復

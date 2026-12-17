@@ -24,8 +24,20 @@
 ### 🧠 本地端 AI 模型管理
 
 - **GPU 運算後端**：安裝 `llama.cpp` 時可依顯示卡選擇 **CUDA 12**、**CUDA 13** 或通用 **Vulkan** 後端。
-- **GGUF 模型庫**：內建 **Gemma 4 26B A4B**、**Qwen3-Coder-30B-A3B**、**DeepSeek-R1-Distill-Qwen-7B** 與 **Devstral-Small 24B** 清單，支援輸入 `.gguf` 網址（轉換 Hugging Face `/blob/` 連結）並儲存於管理清單中。
-- **VRAM 預設集**：依顯卡記憶體容量提供 **8G**、**12~16G**、**20~24G** 與 **32G 以上** 檔位切換。
+- **GGUF 模型庫**：內建 **Gemma 4 26B A4B**、**Qwen3-Coder-30B-A3B**、**DeepSeek-R1-Distill-Qwen-7B**、**Devstral-Small 24B** 與 **Qwen4-35B-A3B** 清單，支援輸入 `.gguf` 網址（轉換 Hugging Face `/blob/` 連結）並儲存於管理清單中。
+- **硬體參數檔位**：提供 **8G**、**12~16G**、**20~24G** 與 **32G 以上** 四個檔位，在獨立頁面中選擇；可綁定給個別模型（切換模型時自動套用），並依偵測到的 VRAM 標示建議檔位。
+
+### 🤝 Claude Code × 本機模型協作
+
+主選單 `[5] Claude Code` 提供：
+
+- 在 `workspace` 資料夾啟動 **Claude Code** 或 **Remote Control**（`claude rc`）。
+- **開機自動啟動 Remote Control**，以及在根目錄（可選主機桌面）**建立獨立啟動捷徑**。捷徑會呼叫 `PortableDEV_x.y.z.bat --claude` 或 `--claude-rc`，升級後啟動新版一次就會自動改指向新版。
+- **local-coder Skill**：啟動時自動安裝到 `data\.claude\skills`。Claude 負責規劃、審查與除錯，把規格明確的寫碼工作透過 OpenCode 委派給 llama.cpp 上的本機模型（建議 Qwen4-35B-A3B），完成後再由 Claude 用 `git diff` 審查並執行測試。
+
+### 🖱️ 操作方式
+
+所有選單皆支援鍵盤與滑鼠：單擊移動焦點、再點一次或雙擊執行、滾輪上下移動、右鍵返回。
 
 ## 📁 目錄結構說明
 
@@ -38,7 +50,10 @@ PortableDEV/
 │   ├── app_llamacpp.ps1         # llama.cpp 安裝模組
 │   ├── app_uv.ps1               # uv 安裝模組
 │   ├── app_vscode.ps1           # VS Code 安裝模組
+│   ├── dev_build.ps1            # 單一執行檔 (Polyglot .bat) 打包工具
+│   ├── dev_sandbox_audit.ps1    # 沙盒洩漏檢測（開發用，不打包）
 │   ├── svc_ai_runtime.ps1       # 本地端 llama-server 背景服務、Port 避讓與 OpenCode 同步服務模組
+│   ├── svc_claude.ps1           # Claude Code 選單、Remote Control、開機自動啟動、捷徑與 local-coder Skill
 │   ├── svc_runtime.ps1          # 執行期環境服務（VS Code 可攜初始化與 Android 目錄聯接）
 │   ├── sys_core.psm1            # 核心引擎（環境快照還原、斷點續傳下載、解壓安裝與工具調度器）
 │   ├── sys_config.psd1          # 全域設定、工具定義、VRAM 參數檔位與預設 GGUF 模型清單
@@ -52,7 +67,7 @@ PortableDEV/
 ├── start.bat                    # 開發模式啟動入口
 │
 ├── apps/                        # [執行期自動產生] 各工具安裝目錄、集中化已安裝清單 (installed.json) 與下載快取 (_cache)
-├── data/                        # [執行期自動產生] 沙盒家目錄、state.json、llama_runtime.json、logs 與 agent.env
+├── data/                        # [執行期自動產生] 沙盒家目錄（含 Temp）、state.json、launcher.json、llama_runtime.json、logs 與 agent.env
 ├── Models/                      # [執行期自動產生] 本地端 GGUF 模型檔與模型設定檔 (models.json)
 └── workspace/                   # [執行期自動產生] 預設開發專案工作區
 ```
